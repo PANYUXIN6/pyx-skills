@@ -955,11 +955,14 @@ function validateConfig(config) {
     }
   }
   for (const layer of requiredLayers) {
-    const modelConfig = config.models?.[layer]
+    const codex = config.models?.[layer]?.codex
+    const antigravity = config.models?.[layer]?.antigravity
     if (
-      typeof modelConfig?.model !== 'string' ||
-      modelConfig.model.length === 0 ||
-      !['low', 'high', 'xhigh'].includes(modelConfig.reasoning_effort)
+      typeof codex?.model !== 'string' ||
+      codex.model.length === 0 ||
+      !['low', 'medium', 'high', 'xhigh', 'max'].includes(codex.reasoning_effort) ||
+      Object.keys(antigravity ?? {}).join() !== 'model' ||
+      !['pro', 'flash', 'flash_lite', 'inherit'].includes(antigravity.model)
     ) {
       throw new Error(`review.config.json 的 ${layer} 模型配置无效`)
     }
@@ -1043,9 +1046,17 @@ function createNativeTask({
     logical_id: logicalId,
     stage,
     attempt,
-    model: modelConfig.model,
-    reasoning_effort: modelConfig.reasoning_effort,
-    fork_turns: 'none',
+    dispatch: {
+      codex: {
+        model: modelConfig.codex.model,
+        reasoning_effort: modelConfig.codex.reasoning_effort,
+        fork_turns: 'none',
+      },
+      antigravity: {
+        type_name: 'self',
+        model: modelConfig.antigravity.model,
+      },
+    },
     task_path: taskPath,
     response_path: responsePath,
     input_sha256: inputSha256,

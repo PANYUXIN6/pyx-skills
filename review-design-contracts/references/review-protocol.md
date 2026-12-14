@@ -10,9 +10,9 @@
 
 ## Runner 信任边界
 
-Runner 不启动模型、不读取 Codex 登录状态、不复制 API 密钥，也不注入代理变量。Native 子代理复用当前 Codex 任务的登录状态、网络、工具和文件系统权限。
+Runner 不启动模型、不读取宿主登录状态、不复制 API 密钥，也不注入代理变量。Native 子代理复用当前 Codex 或 Antigravity 任务的登录状态、网络、工具和文件系统权限。
 
-`fork_turns: none` 阻止继承父对话，但不是操作系统沙箱。封闭证据集与工具限制是可审计的行为契约，并非已撤销的产品权限。每次状态推进前，都会重新验证输入摘要及目标、权威和上下文摘要。
+Codex 的 `fork_turns: none` 与 Antigravity 新建的 `invoke_subagent` 对话都阻止继承父对话，但都不是操作系统沙箱。封闭证据集与工具限制是可审计的行为契约，并非已撤销的产品权限。每次状态推进前，都会重新验证输入摘要及目标、权威和上下文摘要。
 
 ## 权威来源
 
@@ -34,7 +34,7 @@ Runner 不启动模型、不读取 Codex 登录状态、不复制 API 密钥，�
 
 ## Native 任务契约
 
-`prepare` 与 `advance` 返回完整任务描述。将 `agent_task_name`、`spawn_message`、`fork_turns`、`model` 和 `reasoning_effort` 原样传给 Native `spawn_agent`。每项描述中的 `timeout_ms` 和 `response_grace_ms` 仅用于宿主等待及超时协调，不是模型参数。宿主不得编辑任务包，也不得以自身判断代替任务响应。
+`prepare` 与 `advance` 返回完整任务描述。按 SKILL.md 的宿主映射，将 `agent_task_name`、`spawn_message` 和当前宿主的 `dispatch` 参数原样传给 Native 派发工具（Codex `spawn_agent`，Antigravity `invoke_subagent`）。每项描述中的 `timeout_ms` 和 `response_grace_ms` 仅用于宿主等待及超时协调，不是模型参数。宿主不得编辑任务包，也不得以自身判断代替任务响应。
 
 每个任务目录包含：
 
@@ -54,7 +54,7 @@ Manifest 版本 6 专供由一个终态 `QUEUED` 审查派生的旧版 `fix_veri
 
 对 Manifest v7 及以后的常规审查运行，Runner 先测量完整 L2 JSON 输入。不超过 `architecture_max_input_bytes` 时，L2 保持单任务路径，且可与已验证的 L1 质疑重叠。超过限制时，每个分片仍保留完整目标和目标台账，配套文档只按 Markdown 章节边界分组或拆分。若不可变基础内容或单个章节放不下，以 `INSUFFICIENT_INPUT` 失败，不得截断契约文本。分片可以发出指向包外对应来源及标题的准确关系。只有 Runner 验证所引用的两个章节属于不同分片时，才启动一次紧凑合并；位置接近、编号、时间和语义相似都不能触发合并。没有已验证信号时，分片候选项无损进入 L3。Manifest 版本 3–5 保留原行为。
 
-任务描述按阶段设置超时预算。每次等待不得超过 60 秒。任何活跃 `response_path` 出现时都运行 `advance`；它只消费已完成任务，在 `waiting_for` 中保留未完成的同级任务，并从确定性队列填满空槽。发生错误或某项任务达到 `timeout_ms` 后，只在 `response_grace_ms` 期间检查该任务的 `response_path`，之后才调用 `fail-task`。若 `fail-task` 返回 `response_available: true`，运行 `advance`；否则以记录的失败为准，中断同级任务。
+任务描述按阶段设置超时预算。每次等待不得超过 60 秒；Antigravity 没有阻塞式等待，派发后用不超过 60 秒的 `schedule` 定时器唤醒自己，子代理完成消息也视为一次唤醒，每次唤醒都以 `response_path` 是否存在为准，不解读子代理消息。任何活跃 `response_path` 出现时都运行 `advance`；它只消费已完成任务，在 `waiting_for` 中保留未完成的同级任务，并从确定性队列填满空槽。发生错误或某项任务达到 `timeout_ms` 后，只在 `response_grace_ms` 期间检查该任务的 `response_path`，之后才调用 `fail-task`。若 `fail-task` 返回 `response_available: true`，运行 `advance`；否则以记录的失败为准，中断同级任务（Antigravity 用 `manage_subagents` 的 `kill` 结束对应 conversationId）。
 
 Manifest v10 的 L3 为每个有界候选组使用全新的独立子代理。只有同一层的候选项引用同一个来源／契约标题，或引用完全相同的证据章节集合时才分组；不要从措辞相似推断关联。队列中不相邻的项目也可分组，但不能重复派发。每个初始组最多四个候选项、序列化共享输入最多 48 KiB；单个超限候选项仍保留独立任务。没有共享证据的不同契约分别处理。这些上限控制审查注意力与上下文大小，不决定发现准入。共享章节和台账条目只出现一次。每个候选项始终是独立主张，须按原 `finding_id` 恰好收到一个结果；缺失、重复或外来 ID 会使响应无效。候选项及其裁决绝不可作为另一候选项的证据。版本 3–9 保留单候选项派发和基于游标的恢复行为。
 
@@ -121,7 +121,7 @@ Runner 区分限定范围内的修复与需要语义影响评估的变更。修�
 }
 ```
 
-人工只回答：“是否存在可验证的契约违反路径？”展示简短的发现编号和中文选项，不展示哈希值、`accept`/`reject`、原因代码枚举或 JSON。Codex 可将菜单编号或含义明确的自然语言解释映射到原因代码；多个代码都可能匹配时，必须询问澄清。写入决定文件前，展示完整批次的决定摘要并取得明确确认。
+人工只回答：“是否存在可验证的契约违反路径？”展示简短的发现编号和中文选项，不展示哈希值、`accept`/`reject`、原因代码枚举或 JSON。宿主代理可将菜单编号或含义明确的自然语言解释映射到原因代码；多个代码都可能匹配时，必须询问澄清。写入决定文件前，展示完整批次的决定摘要并取得明确确认。
 
 拒绝必须有一个人工原因代码和非空 `reason`。自然语言理由只去除首尾空白后保留；若人工只选菜单编号，使用对应条目的 `default_reason`。将理由同时写入规范化决定和人工拒绝记录的 `details`。接受决定不得包含 `reason_code` 或 `reason`。
 

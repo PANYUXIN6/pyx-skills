@@ -254,14 +254,18 @@ test('prepare creates one pinned native L1 task without running a model', () => 
   })
   assert.equal(result.tasks.length, 1)
   assert.equal(
-    result.tasks[0].model,
-    reviewConfig.models.self_consistency.model,
+    result.tasks[0].dispatch.codex.model,
+    reviewConfig.models.self_consistency.codex.model,
   )
   assert.equal(
-    result.tasks[0].reasoning_effort,
-    reviewConfig.models.self_consistency.reasoning_effort,
+    result.tasks[0].dispatch.codex.reasoning_effort,
+    reviewConfig.models.self_consistency.codex.reasoning_effort,
   )
-  assert.equal(result.tasks[0].fork_turns, 'none')
+  assert.equal(result.tasks[0].dispatch.codex.fork_turns, 'none')
+  assert.deepEqual(result.tasks[0].dispatch.antigravity, {
+    type_name: 'self',
+    model: reviewConfig.models.self_consistency.antigravity.model,
+  })
   assert.match(result.tasks[0].agent_task_name, /^[a-z0-9_]+$/)
   assert.match(result.tasks[0].spawn_message, /task\.json/)
   assert.match(
@@ -364,12 +368,12 @@ test('advance accepts a valid L1 response and creates one fresh L2 task', () => 
   assert.equal(advanced.status, 'SELF_CHECKED')
   assert.equal(advanced.tasks.length, 1)
   assert.equal(l2Task.stage, 'architecture')
-  assert.equal(l2Task.model, reviewConfig.models.architecture.model)
+  assert.equal(l2Task.dispatch.codex.model, reviewConfig.models.architecture.codex.model)
   assert.equal(
-    l2Task.reasoning_effort,
-    reviewConfig.models.architecture.reasoning_effort,
+    l2Task.dispatch.codex.reasoning_effort,
+    reviewConfig.models.architecture.codex.reasoning_effort,
   )
-  assert.equal(l2Task.fork_turns, 'none')
+  assert.equal(l2Task.dispatch.codex.fork_turns, 'none')
   assert.equal(l2Task.timeout_ms, reviewConfig.timeouts_ms.architecture)
   assert.deepEqual(state.active_tasks, [l2Task.task_id])
   assert.equal(Object.hasOwn(state, 'architecture_mode'), false)
@@ -1008,12 +1012,12 @@ test('Manifest v9: L2 overlaps with a bounded prefix of one-candidate L3 tasks',
       readFileSync(path.join(task.task_path, 'input.json'), 'utf8'),
     )
     assert.equal(task.stage, 'adversarial')
-    assert.equal(task.model, reviewConfig.models.adversarial.model)
+    assert.equal(task.dispatch.codex.model, reviewConfig.models.adversarial.codex.model)
     assert.equal(
-      task.reasoning_effort,
-      reviewConfig.models.adversarial.reasoning_effort,
+      task.dispatch.codex.reasoning_effort,
+      reviewConfig.models.adversarial.codex.reasoning_effort,
     )
-    assert.equal(task.fork_turns, 'none')
+    assert.equal(task.dispatch.codex.fork_turns, 'none')
     assert.deepEqual(Object.keys(input).sort(), [
       'candidate',
       'cited_sections',
@@ -1548,7 +1552,7 @@ test('a surviving Native L3 response becomes an evidence card for human arbitrat
   assert.doesNotMatch(humanReport, /NO_REACHABLE_STATE/)
   assert.doesNotMatch(
     humanReport,
-    /gpt-5\.6|reasoning|confidence|severity|high|max/i,
+    /gpt-\d+(?:\.\d+)?(?:-[a-z]+)?|reasoning|confidence|severity|high|max/i,
   )
   assert.deepEqual(
     JSON.parse(
@@ -1724,9 +1728,9 @@ test('an invalid task response gets one fresh identical retry then fails the run
   assert.equal(retryTask.stage, 'self_consistency')
   assert.equal(retryTask.attempt, 2)
   assert.notEqual(retryTask.task_id, prepared.tasks[0].task_id)
-  assert.equal(retryTask.model, prepared.tasks[0].model)
-  assert.equal(retryTask.reasoning_effort, prepared.tasks[0].reasoning_effort)
-  assert.equal(retryTask.fork_turns, 'none')
+  assert.equal(retryTask.dispatch.codex.model, prepared.tasks[0].dispatch.codex.model)
+  assert.equal(retryTask.dispatch.codex.reasoning_effort, prepared.tasks[0].dispatch.codex.reasoning_effort)
+  assert.equal(retryTask.dispatch.codex.fork_turns, 'none')
   assert.equal(retryTask.timeout_ms, prepared.tasks[0].timeout_ms)
   assert.equal(retryTask.response_grace_ms, prepared.tasks[0].response_grace_ms)
   assert.equal(
@@ -2760,10 +2764,10 @@ test('observed repository documents are separated from confirmed authorities', (
     l2Input.repository_contexts.map((document) => document.path),
     ['docs/ARCHITECTURE.md'],
   )
-  assert.equal(afterL1.tasks[0].model, reviewConfig.models.architecture.model)
+  assert.equal(afterL1.tasks[0].dispatch.codex.model, reviewConfig.models.architecture.codex.model)
   assert.equal(
-    afterL1.tasks[0].reasoning_effort,
-    reviewConfig.models.architecture.reasoning_effort,
+    afterL1.tasks[0].dispatch.codex.reasoning_effort,
+    reviewConfig.models.architecture.codex.reasoning_effort,
   )
 })
 
@@ -2987,10 +2991,10 @@ test('architecture adversarial tasks retain document roles and fixed model setti
   assert.deepEqual(roles, {
     'docs/design.md': 'target',
   })
-  assert.equal(task.model, reviewConfig.models.adversarial.model)
+  assert.equal(task.dispatch.codex.model, reviewConfig.models.adversarial.codex.model)
   assert.equal(
-    task.reasoning_effort,
-    reviewConfig.models.adversarial.reasoning_effort,
+    task.dispatch.codex.reasoning_effort,
+    reviewConfig.models.adversarial.codex.reasoning_effort,
   )
 })
 
@@ -3052,12 +3056,12 @@ test('verify-fixes creates one bounded local verification task for a contained s
   assert.equal(prepared.status, 'FIX_VERIFICATION_PACKED')
   assert.equal(prepared.tasks.length, 1)
   assert.equal(task.stage, 'fix_verification')
-  assert.equal(task.model, reviewConfig.models.self_consistency.model)
+  assert.equal(task.dispatch.codex.model, reviewConfig.models.self_consistency.codex.model)
   assert.equal(
-    task.reasoning_effort,
-    reviewConfig.models.self_consistency.reasoning_effort,
+    task.dispatch.codex.reasoning_effort,
+    reviewConfig.models.self_consistency.codex.reasoning_effort,
   )
-  assert.equal(task.fork_turns, 'none')
+  assert.equal(task.dispatch.codex.fork_turns, 'none')
   assert.equal(state.verification_of, queued.run_dir)
   assert.equal(manifest.version, 10)
   assert.equal(manifest.mode, 'fix_verification')
@@ -3796,8 +3800,8 @@ test('v10 groups nonadjacent related candidates and shares evidence without merg
   assert.equal(input.candidates.length, 3)
   assert.equal(input.cited_sections.length, 1)
   assert.equal(taskInput(single).candidate.contract.heading, 'Isolation')
-  assert.equal(batch.fork_turns, 'none')
-  assert.equal(batch.reasoning_effort, reviewConfig.models.adversarial.reasoning_effort)
+  assert.equal(batch.dispatch.codex.fork_turns, 'none')
+  assert.equal(batch.dispatch.codex.reasoning_effort, reviewConfig.models.adversarial.codex.reasoning_effort)
   writeBatchResults(batch, [survivedResult(), refutedResult(), survivedResult()])
   writeTaskResponse(single, refutedResult())
   const waiting = runCli(repositoryRoot, ['advance', started.run_dir])
@@ -3888,7 +3892,7 @@ test('v10 rejects missing, duplicate and foreign batch IDs and retries the same 
     const retried = runCli(repositoryRoot, ['advance', started.run_dir])
     assert.equal(retried.retry_reason, 'MODEL_OUTPUT_INVALID')
     assert.deepEqual(taskInput(retried.tasks[0]), taskInput(batch))
-    assert.equal(retried.tasks[0].reasoning_effort, batch.reasoning_effort)
+    assert.equal(retried.tasks[0].dispatch.codex.reasoning_effort, batch.dispatch.codex.reasoning_effort)
     writeTaskResponse(retried.tasks[0], {
       finding_results: taskInput(batch).candidates.toReversed().map((item) => ({ finding_id: item.finding_id, result: refutedResult() })),
     })

@@ -9,7 +9,7 @@ authority_status: observed
 
 仓库以顶层目录为 skill 包边界。每个 skill 通过自己的 `SKILL.md` 暴露入口，并拥有各自的 `references/`、`scripts/` 与 `agents/` 资源；skill 之间不共享可变运行状态。
 
-`review-design-contracts` 是 Codex 专用编排层，内部由三部分组成：
+`review-design-contracts` 是面向 Codex 与 Antigravity 的编排层，内部由三部分组成：
 
 - `SKILL.md` 负责前置条件、Sibling Skill 调用、Native subagent 调度，以及面向用户的人工决策交互适配。
 - `scripts/review-design.mjs` 负责确定性状态机、紧凑输入投影、任务成本指标、Schema 校验、证据门禁和人工决策记录。
@@ -31,7 +31,7 @@ L3 响应使用版本化契约：Manifest v5 及以上的普通任务通过增�
 
 ```text
 review-design-contracts ──仓库文档缺失或可能陈旧时──> repo-map-first
-review-design-contracts ──每次运行──> Codex Native subagent 工具
+review-design-contracts ──每次运行──> 宿主 Native subagent 工具（Codex / Antigravity）
 review-design.mjs ──读取──> review.config.json + references/
 code-review/SKILL.md ──正式审查时──> code-review/scripts/review.mjs
 code-review/scripts/review.mjs ──读取并执行──> code-review/references/findings.schema.json + challenges.schema.json
@@ -40,7 +40,7 @@ tdd ──新增或修改测试时──> testing-guidelines
 evals/suites/<skill-name> ──开发期──> evals/scripts/run_eval.py
 ```
 
-`repo-map-first` 不反向依赖 `review-design-contracts`。设计审查 Runner 不调用模型 API、CLI 后端或其他 provider；模型与推理强度由其任务描述传给当前 Codex 提供的 Native `spawn_agent`。独立的行为评测 Runner 会在隔离 workspace 与临时 `CODEX_HOME` 中调用 Codex CLI，并只保存可确定验证的文件、命令和输出证据。
+`repo-map-first` 不反向依赖 `review-design-contracts`。设计审查 Runner 不调用模型 API、CLI 后端或其他 provider；任务描述的 `dispatch` 按宿主给出派发参数：Codex 传模型与推理强度给 `spawn_agent`，Antigravity 传 `Model` 档位给 `invoke_subagent`（推理强度取平台默认）。独立的行为评测 Runner 会在隔离 workspace 与临时 `CODEX_HOME` 中调用 Codex CLI，并只保存可确定验证的文件、命令和输出证据。
 
 ## 主要控制流
 
@@ -68,13 +68,13 @@ evals/suites/<skill-name> ──开发期──> evals/scripts/run_eval.py
 - Code Review Runner 拥有系统临时目录 `code-review-runs/<input-digest>-*/` 下的不可变 Manifest、紧凑 Agent 队列、受锁保护的 disposition 状态、已验证候选、逐项挑战审计、confirmed-only Finding 投影和最终门禁结果；目标仓库保持只读。超过 8 MiB 的文件作为显式排除项记账而不生成内容快照。
 - Native subagent 仅拥有自己任务目录中的 `response.json` 写权限语义，不拥有运行状态迁移权。
 - 每个 Native task descriptor 拥有阶段特定的等待预算；宿主负责宽限期复查，Runner 的 `fail-task` 负责在失败落盘前再次确认响应不存在。
-- 人工拥有 finding 的最终接纳权；Codex 只负责把短编号、中文菜单或自然语言理由转换为 Runner 输入，模型输出不能直接授权修复。
+- 人工拥有 finding 的最终接纳权；宿主代理只负责把短编号、中文菜单或自然语言理由转换为 Runner 输入，模型输出不能直接授权修复。
 - Runner 拥有拒绝原因枚举校验和审计落盘职责；用户无需记忆或输入内部 reason code。
 - `authority_status: observed` 的仓库文档仅描述当前实现事实，不能建立期望行为契约；目标设计、无标记的兼容文档、`confirmed` 文档或显式 `--authority` 才可作为正式契约来源。
 
 ## 外部与运行边界
 
-- 运行依赖当前 Codex 环境提供 `spawn_agent`、`wait_agent` 和 `interrupt_agent`。
+- 运行依赖宿主的 Native 子代理能力：Codex 为 `spawn_agent`、`wait_agent` 和 `interrupt_agent`；Antigravity 为 `invoke_subagent`、完成通知与 `schedule` 唤醒、`manage_subagents` 的 `kill`。
 - 行为评测依赖本机 Codex CLI；真实模型 case 需要显式允许访问 Codex 服务，static 和 fake-Codex 单测不需要网络。
 - GitHub Actions 仅运行仓库已有的确定性 Python 与 Node.js 测试及空白字符检查；发布标签由 GitHub Ruleset 保护，避免已发布的版本标签被更新或删除。
 - 行为评测只保留 `static`、单个 `case` 和最小 `smoke`：前两类本地结构/假执行测试零外部调用；`brainstorming`、`using-superpowers`、`reliable-task-execution`、`testing-guidelines`、`tdd`、`repo-map-first`、`code-review`、`simplify-codebase` 的真实 smoke 上限分别为 2、8、2、2、2、2、8、7 次。没有语义判分、baseline、重复 trial、regression 或 differential；多案例 smoke 在调用前必须同时满足 manifest 硬上限和显式 `--max-codex-calls` 预算。

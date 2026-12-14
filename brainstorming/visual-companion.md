@@ -83,6 +83,14 @@
 <skill-dir>/scripts/start-server.sh --project-dir /path/to/project --foreground
 ```
 
+**Antigravity：**
+
+```bash
+# 使用 --foreground，并在 run_command 中设置 IsDaemon: true，
+# 使进程跨轮次存活；之后读取 $SCREEN_DIR/.server-info 获取 URL。
+<skill-dir>/scripts/start-server.sh --project-dir /path/to/project --foreground
+```
+
 **其他环境：** 服务端需要在对话轮次之间持续运行。若环境会回收脱离的进程，应使用 `--foreground`，并通过该环境的后台执行机制启动命令。
 
 如果浏览器无法访问 URL（远程或容器环境较常见），可绑定非回环地址：

@@ -1,6 +1,6 @@
 # pyx-skills
 
-面向 Codex 的个人 AgentSkills 集合。仓库关注的不只是“告诉模型做什么”，还包括在正确的位置设置证据、权限和可恢复性门禁，同时把方案选择、分析深度和局部实现方式留给模型判断。
+面向 Codex 与 Antigravity 的个人 AgentSkills 集合。仓库关注的不只是“告诉模型做什么”，还包括在正确的位置设置证据、权限和可恢复性门禁，同时把方案选择、分析深度和局部实现方式留给模型判断。
 
 每个顶层 skill 目录都是独立的运行时能力包，以 `SKILL.md` 作为入口，并按需包含 `references/`、`scripts/` 和 `agents/`。开发期评测统一放在仓库级 `evals/`，不会混入标准 skill 分发目录。
 
@@ -103,7 +103,7 @@
 
 - **触发**：目标包含代码或机器消费的实现制品，并且用户明确要求发现缺陷或风险、评估质量、验证正确性或契约符合性、执行专项审查或给出审查结论。
 - **职责**：低风险、范围明确的局部逻辑问题直接核对；正式审查选择 routine、acceptance 或 focused 工作流；由 Runner 冻结 Git 分层变更、固定比较范围或 current-state 文件集；Agent 负责语义分析，Runner 负责输入完整性、逐项 disposition、候选锚点、挑战覆盖和结论门禁。
-- **产出**：局部核对给出有界结论、必要证据和重要缺口，不生成 Runner 产物或批准结论；正式审查只报告挑战后仍确认成立的 P0–P3 Finding，并说明冻结范围、验证和重要限制。两条路径的主审与质疑均固定为 `gpt-6.2-sol / xhigh`。
+- **产出**：局部核对给出有界结论、必要证据和重要缺口，不生成 Runner 产物或批准结论；正式审查只报告挑战后仍确认成立的 P0–P3 Finding，并说明冻结范围、验证和重要限制。两条路径的主审与质疑均使用宿主固定配置：Codex 为 `gpt-6.3-astra / xhigh`，Antigravity 为 `Model: pro`（推理强度取平台默认）。
 - **边界**：单纯阅读、解释、梳理或追踪代码不触发；Markdown 设计文档自身不属于审查目标；审查保持目标只读，Finding 不自动授权修复；Runner 证明流程状态，不证明模型判断天然正确。
 
 ### [`simplify-codebase`](./simplify-codebase/)
@@ -122,7 +122,18 @@
 
 ## 调用方式与示例
 
-Codex 主要根据每个 `SKILL.md` 的 `name` 和 `description` 自动判断是否加载 skill。清晰描述任务目标、操作权限和期望结论，通常比在每条请求中列出全部 skill 更有效。需要强制某个仅显式触发的工作流时，应直接点名。
+将各 skill 目录软链接到 Codex（`~/.codex/skills`）或 Antigravity（`~/.gemini/config/skills`）的全局 skill 目录，保持本仓库为唯一事实源（若目标已是实体目录需先移除再链接）：
+
+```bash
+mkdir -p ~/.codex/skills ~/.gemini/config/skills
+for skill in using-superpowers brainstorming repo-map-first testing-guidelines tdd \
+  reliable-task-execution code-review simplify-codebase review-design-contracts; do
+  ln -sfn "$PWD/$skill" ~/.codex/skills/$skill
+  ln -sfn "$PWD/$skill" ~/.gemini/config/skills/$skill
+done
+```
+
+Codex 与 Antigravity 都主要根据每个 `SKILL.md` 的 `name` 和 `description` 自动判断是否加载 skill。清晰描述任务目标、操作权限和期望结论，通常比在每条请求中列出全部 skill 更有效。需要强制某个仅显式触发的工作流时，应直接点名。
 
 ```text
 为这项跨 API、数据库和权限边界的功能先产出设计文档，并拆成可独立验证的实施切片。
@@ -173,7 +184,7 @@ python3 evals/scripts/run_eval.py \
 
 python3 evals/scripts/run_eval.py \
   --suite-root evals/suites/code-review \
-  smoke --model gpt-6.2-sol --reasoning-effort xhigh --max-codex-calls 8
+  smoke --model gpt-6.3-astra --reasoning-effort xhigh --max-codex-calls 8
 ```
 
 真实 smoke 会在隔离 workspace 和临时 `CODEX_HOME` 中运行，并把 suite prompt、合成 fixtures 和被测 skill 发送给 Codex 服务。执行前应确认数据出境范围和调用预算。历史结果默认保存在对应 suite 的 `results/` 中；不要用旧报告证明修改后的 skill。

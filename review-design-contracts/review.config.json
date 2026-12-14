@@ -1,16 +1,31 @@
 {
   "models": {
     "self_consistency": {
-      "model": "gpt-6.2-sol",
-      "reasoning_effort": "xhigh"
+      "codex": {
+        "model": "gpt-6.3-astra",
+        "reasoning_effort": "xhigh"
+      },
+      "antigravity": {
+        "model": "pro"
+      }
     },
     "architecture": {
-      "model": "gpt-6.2-sol",
-      "reasoning_effort": "xhigh"
+      "codex": {
+        "model": "gpt-6.3-astra",
+        "reasoning_effort": "xhigh"
+      },
+      "antigravity": {
+        "model": "pro"
+      }
     },
     "adversarial": {
-      "model": "gpt-6.2-sol",
-      "reasoning_effort": "xhigh"
+      "codex": {
+        "model": "gpt-6.3-astra",
+        "reasoning_effort": "xhigh"
+      },
+      "antigravity": {
+        "model": "pro"
+      }
     }
   },
   "timeouts_ms": {

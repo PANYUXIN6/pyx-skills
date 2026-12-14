@@ -974,3 +974,118 @@ test('concurrent CLI marks preserve every successful disposition', async (t) => 
   assert.equal(status.coverage.reviewed, files.length)
   assert.equal(status.coverage.pending, 0)
 })
+
+test('since-run narrows uncommitted workspace to repair delta and blocks new P2/P3 outside delta', (t) => {
+  const { root, repository, runRoot } = createRepository(t)
+  writeFileSync(path.join(repository, 'app.js'), 'const mode = "unsafe"\nrun(mode)\nconst extra = 1\n')
+  writeFileSync(path.join(repository, 'worker.js'), 'export const worker = false\n')
+
+  const round1 = prepareReview({ repo: repository, runRoot })
+  for (const item of loadManifest(round1).items) {
+    markReviewItem({ run: round1.run_dir, item: item.id, status: 'reviewed' })
+  }
+  const round1App = loadManifest(round1).items.find((item) => item.path === 'app.js')
+  const v1 = validateFindings({
+    run: round1.run_dir,
+    input: writeFindings(root, [lineFinding(round1App.id, { severity: 'P2' })]),
+  })
+  challengeValidatedFindings(root, round1, v1, { final_severity: 'P2' })
+  finalizeReview({ run: round1.run_dir, conclusion: 'REQUEST_CHANGES' })
+
+  // Round 2 only fixes line 1 of app.js; line 3 of app.js and worker.js remain untouched since Round 1.
+  writeFileSync(path.join(repository, 'app.js'), 'const mode = "safe-v2"\nrun(mode)\nconst extra = 1\n')
+  const round2 = prepareReview({ repo: repository, runRoot, sinceRun: round1.run_dir })
+  const manifest2 = loadManifest(round2)
+  assert.deepEqual(manifest2.items.map((item) => item.path), ['app.js'])
+  assert.deepEqual(manifest2.items[0].changed_ranges.after, [{ start: 1, end: 1 }])
+  const queue2 = JSON.parse(readFileSync(round2.queue_path, 'utf8'))
+  assert.equal(queue2.target.prior_findings.length, 1)
+
+  markReviewItem({ run: round2.run_dir, item: manifest2.items[0].id, status: 'reviewed' })
+  assert.throws(
+    () =>
+      validateFindings({
+        run: round2.run_dir,
+        input: writeFindings(root, [
+          lineFinding(manifest2.items[0].id, {
+            severity: 'P2',
+            start_line: 3,
+            end_line: 3,
+            existing_code: 'const extra = 1',
+          }),
+        ]),
+      }),
+    (error) => error.code === 'FINDING_OUTSIDE_REPAIR_DELTA',
+  )
+
+  // P1 safety valve on untouched line in the same file and P2 inside repair delta are allowed.
+  const v2 = validateFindings({
+    run: round2.run_dir,
+    input: writeFindings(root, [
+      lineFinding(manifest2.items[0].id, {
+        severity: 'P1',
+        start_line: 3,
+        end_line: 3,
+        existing_code: 'const extra = 1',
+      }),
+    ]),
+  })
+  challengeValidatedFindings(root, round2, v2, { final_severity: 'P1' })
+  finalizeReview({ run: round2.run_dir, conclusion: 'REQUEST_CHANGES' })
+
+  // Round 3 chained on Round 2 still remembers worker.js was already frozen in Round 1.
+  writeFileSync(path.join(repository, 'app.js'), 'const mode = "safe-v2"\nrun(mode)\nconst extra = 2\n')
+  const round3 = prepareReview({ repo: repository, runRoot, sinceRun: round2.run_dir })
+  assert.deepEqual(loadManifest(round3).items.map((item) => item.path), ['app.js'])
+})
+
+test('since-run keeps untouched file with unfixed prior finding and invalidates on workspace drift', (t) => {
+  const { root, repository, runRoot } = createRepository(t)
+  writeFileSync(path.join(repository, 'app.js'), 'const mode = "unsafe"\nrun(mode)\n')
+  writeFileSync(path.join(repository, 'worker.js'), 'export const worker = false\n')
+
+  const round1 = prepareReview({ repo: repository, runRoot })
+  const items1 = loadManifest(round1).items
+  for (const item of items1) markReviewItem({ run: round1.run_dir, item: item.id, status: 'reviewed' })
+  const workerItem1 = items1.find((item) => item.path === 'worker.js')
+  const v1 = validateFindings({
+    run: round1.run_dir,
+    input: writeFindings(root, [
+      lineFinding(workerItem1.id, {
+        severity: 'P2',
+        path: 'worker.js',
+        start_line: 1,
+        end_line: 1,
+        existing_code: 'export const worker = false',
+      }),
+    ]),
+  })
+  challengeValidatedFindings(root, round1, v1, { final_severity: 'P2' })
+  finalizeReview({ run: round1.run_dir, conclusion: 'REQUEST_CHANGES' })
+
+  // Edit app.js only; worker.js still carries the unfixed P2 finding from Round 1.
+  writeFileSync(path.join(repository, 'app.js'), 'const mode = "safe"\nrun(mode)\n')
+  const round2 = prepareReview({ repo: repository, runRoot, sinceRun: round1.run_dir })
+  const workerItem2 = loadManifest(round2).items.find((item) => item.path === 'worker.js')
+  assert.deepEqual(workerItem2.sources, ['prior_finding'])
+  for (const item of loadManifest(round2).items) {
+    markReviewItem({ run: round2.run_dir, item: item.id, status: 'reviewed' })
+  }
+  const v2 = validateFindings({
+    run: round2.run_dir,
+    input: writeFindings(root, [
+      lineFinding(workerItem2.id, {
+        severity: 'P2',
+        path: 'worker.js',
+        start_line: 1,
+        end_line: 1,
+        existing_code: 'export const worker = false',
+      }),
+    ]),
+  })
+  assert.equal(v2.finding_count, 1)
+
+  // Mutating worktree after prepare invalidates the since-run state.
+  writeFileSync(path.join(repository, 'worker.js'), 'export const worker = true\n')
+  assert.equal(reviewStatus({ run: round2.run_dir }).status, 'INVALIDATED')
+})

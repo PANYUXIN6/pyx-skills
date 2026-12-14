@@ -10,6 +10,7 @@ import {
   readlinkSync,
   realpathSync,
   renameSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -670,6 +671,230 @@ function collectExplicitFiles(repository, files) {
   }
 }
 
+function loadPriorRunChain(repository, sinceRunPath) {
+  const chain = []
+  let currentPath = sinceRunPath
+  while (currentPath) {
+    const run = loadRun(currentPath)
+    assertSnapshotIntegrity(run)
+    if (run.manifest.repository !== repository) {
+      throw new ReviewRuntimeError('REPO_MISMATCH', '--since-run 运行目录不属于当前仓库')
+    }
+    if (!['workspace', 'range', 'since_run'].includes(run.manifest.target.mode)) {
+      throw new ReviewRuntimeError('UNSUPPORTED_PRIOR_RUN', '--since-run 仅支持基于变更集的上一轮运行')
+    }
+    if (!['COMPLETE', 'PARTIAL'].includes(run.state.status)) {
+      throw new ReviewRuntimeError('PRIOR_RUN_NOT_FINALIZED', '--since-run 需要已完成 finalize 的上一轮运行')
+    }
+    chain.push(run)
+    currentPath = run.manifest.target.prior_run_dir ?? null
+  }
+  return chain
+}
+
+function loadPriorConfirmedFindings(priorRun) {
+  const record = priorRun.state.finding_challenges
+  if (!record?.confirmed_findings_path) return []
+  const bytes = readFileSync(record.confirmed_findings_path)
+  if (sha256(bytes) !== record.confirmed_findings_sha256) {
+    throw new ReviewRuntimeError('CONFIRMED_FINDINGS_INTEGRITY_FAILED', '上一轮 confirmed findings 摘要不匹配')
+  }
+  return JSON.parse(bytes.toString('utf8')).findings ?? []
+}
+
+function resolvePriorFileState(chain, repository, filePath) {
+  for (const run of chain) {
+    const matching = run.manifest.items.filter((item) => item.path === filePath)
+    if (matching.length > 0) {
+      const preferred =
+        matching.find((item) => item.sources[0] !== 'staged') ?? matching[0]
+      if (preferred.excluded_reason === 'file_too_large') {
+        return { input: oversizedInput(preferred.observed_size_bytes), metadata: null }
+      }
+      if (preferred.after === null) {
+        return { input: unavailableInput(), metadata: null }
+      }
+      const buffer = readFileSync(path.join(run.runDirectory, preferred.after.file))
+      return {
+        input: availableInput(buffer),
+        metadata: { git_mode: preferred.after.git_mode, file_type: preferred.after.file_type },
+      }
+    }
+    if (run.manifest.items.some((item) => item.old_path === filePath)) {
+      return { input: unavailableInput(), metadata: null }
+    }
+  }
+  const rootTarget = chain.at(-1).manifest.target
+  const rootCommit = rootTarget.mode === 'range' ? rootTarget.head_commit : rootTarget.base_commit
+  return {
+    input: readGitBlobInput(repository, rootCommit, filePath),
+    metadata: readGitMetadata(repository, rootCommit, filePath),
+  }
+}
+
+function collectSinceRun(repository, sinceRunPath) {
+  const chain = loadPriorRunChain(repository, sinceRunPath)
+  const priorRun = chain[0]
+  const priorFindings = loadPriorConfirmedFindings(priorRun)
+  const currentHead = gitText(repository, ['rev-parse', '--verify', 'HEAD^{commit}'])
+  const { changes: workspaceChanges } = workspaceChangeSet(repository, currentHead)
+  const rootTarget = chain.at(-1).manifest.target
+  const rootCommit = rootTarget.mode === 'range' ? rootTarget.head_commit : rootTarget.base_commit
+  const committedChanges =
+    rootCommit === currentHead
+      ? []
+      : parseNameStatus(runGit(repository, ['diff', '--name-status', '-z', rootCommit, currentHead, '--']))
+
+  const candidatePaths = new Set()
+  for (const change of [...workspaceChanges, ...committedChanges]) {
+    candidatePaths.add(change.path)
+    if (change.old_path) candidatePaths.add(change.old_path)
+  }
+  for (const run of chain) {
+    for (const item of run.manifest.items) {
+      candidatePaths.add(item.path)
+      if (item.old_path) candidatePaths.add(item.old_path)
+    }
+  }
+  for (const finding of priorFindings) candidatePaths.add(finding.path)
+
+  const diffScratch = mkdtempSync(path.join(os.tmpdir(), 'code-review-since-'))
+  const records = []
+  try {
+    const beforeScratch = path.join(diffScratch, 'before')
+    const afterScratch = path.join(diffScratch, 'after')
+    for (const filePath of [...candidatePaths].filter(Boolean).sort()) {
+      const prior = resolvePriorFileState(chain, repository, filePath)
+      const afterInput = readWorkingTreeInput(repository, filePath)
+      const before = prior.input.buffer
+      const after = afterInput.buffer
+      const beforeMetadata = prior.metadata
+      const afterMetadata = readWorkingTreeMetadata(repository, filePath)
+      const excludedReason = prior.input.excluded_reason ?? afterInput.excluded_reason
+      const filePriorFindings = priorFindings.filter((finding) => finding.path === filePath)
+      const priorRanges = filePriorFindings
+        .filter((f) => f.anchor_kind === 'line' && f.side === 'after')
+        .map((f) => ({ start: f.start_line, end: f.end_line }))
+      const priorCodes = filePriorFindings
+        .filter((f) => f.anchor_kind === 'line')
+        .map((f) => f.existing_code.replace(/\r\n/g, '\n').replace(/\r/g, '\n'))
+      const sameContent =
+        !excludedReason &&
+        ((before === null && after === null) ||
+          (before !== null && after !== null && sha256(before) === sha256(after)))
+      const sameMeta =
+        (beforeMetadata?.git_mode ?? null) === (afterMetadata?.git_mode ?? null) &&
+        (beforeMetadata?.file_type ?? null) === (afterMetadata?.file_type ?? null)
+      if (sameContent && sameMeta) {
+        if (filePriorFindings.length === 0 || after === null) continue
+        records.push({
+          change_type: 'M',
+          old_path: null,
+          path: filePath,
+          sources: ['prior_finding'],
+          before,
+          after,
+          before_metadata: beforeMetadata,
+          after_metadata: afterMetadata,
+          excluded_reason: null,
+          observed_size_bytes: after.length,
+          patch: Buffer.alloc(0),
+          ranges: { before: [], after: [] },
+          prior_finding_ranges: priorRanges,
+          prior_finding_codes: priorCodes,
+          metadata_changes: [],
+        })
+        continue
+      }
+      const changeType =
+        before === null ? 'A' : after === null ? 'D' : !sameMeta && beforeMetadata?.file_type !== afterMetadata?.file_type ? 'T' : 'M'
+      let patch = Buffer.alloc(0)
+      let ranges = { before: [], after: [] }
+      if (!excludedReason && isText(before) && isText(after)) {
+        if (changeType === 'A') {
+          patch = after
+          ranges = { before: [], after: allLinesRange(after) }
+        } else if (changeType === 'D') {
+          patch = before
+          ranges = { before: allLinesRange(before), after: [] }
+        } else {
+          writeFileSync(beforeScratch, before)
+          writeFileSync(afterScratch, after)
+          patch = runGit(
+            repository,
+            ['diff', '--no-index', '--no-ext-diff', '--no-textconv', '--no-color', '--unified=0', '--', beforeScratch, afterScratch],
+            { allowedStatuses: [0, 1] },
+          )
+          ranges = parseChangedRanges(patch)
+        }
+      }
+      const metadataChanges =
+        changeType === 'A' && afterMetadata?.git_mode
+          ? [`new file mode ${afterMetadata.git_mode}`]
+          : changeType === 'D' && beforeMetadata?.git_mode
+            ? [`deleted file mode ${beforeMetadata.git_mode}`]
+            : !sameMeta
+              ? [beforeMetadata?.git_mode && `old mode ${beforeMetadata.git_mode}`, afterMetadata?.git_mode && `new mode ${afterMetadata.git_mode}`].filter(Boolean)
+              : []
+      records.push({
+        change_type: changeType,
+        old_path: null,
+        path: filePath,
+        sources: ['since_run'],
+        before,
+        after,
+        before_metadata: beforeMetadata,
+        after_metadata: afterMetadata,
+        excluded_reason: excludedReason,
+        observed_size_bytes: Math.max(prior.input.observed_size_bytes ?? 0, afterInput.observed_size_bytes ?? 0),
+        patch,
+        ranges,
+        prior_finding_ranges: priorRanges,
+        prior_finding_codes: priorCodes,
+        metadata_changes: metadataChanges,
+      })
+    }
+  } finally {
+    rmSync(diffScratch, { recursive: true, force: true })
+  }
+  return {
+    repository,
+    target: {
+      mode: 'since_run',
+      since_run_id: priorRun.manifest.run_id,
+      prior_run_dir: priorRun.runDirectory,
+      head_commit: currentHead,
+      scope_digest: sinceRunWorkspaceDigest(repository, currentHead),
+      prior_findings: priorFindings.map((f) => ({
+        id: f.id,
+        severity: f.severity,
+        title: f.title,
+        path: f.path,
+        anchor_kind: f.anchor_kind,
+        ...(f.anchor_kind === 'line'
+          ? { side: f.side, start_line: f.start_line, end_line: f.end_line }
+          : { metadata_changes: f.metadata_changes }),
+      })),
+    },
+    records,
+  }
+}
+
+function sinceRunWorkspaceDigest(repository, currentHead) {
+  const { changes, scopeDigest } = workspaceChangeSet(repository, currentHead)
+  const paths = [...new Set(changes.map((c) => c.path))].sort()
+  return sha256(
+    stableJson({
+      scopeDigest,
+      files: paths.map((p) => {
+        const input = readWorkingTreeInput(repository, p)
+        const meta = readWorkingTreeMetadata(repository, p)
+        return [p, input.excluded_reason, input.observed_size_bytes, input.buffer ? sha256(input.buffer) : null, meta]
+      }),
+    }),
+  )
+}
+
 function coverageFor(state, manifestItems = state.items) {
   const counts = { total: state.items.length, pending: 0, reviewed: 0, skipped: 0, failed: 0, excluded: 0 }
   const stateById = new Map(state.items.map((item) => [item.id, item]))
@@ -728,12 +953,15 @@ function queueItem(item) {
   if (item.changed_ranges.before.length > 0 || item.changed_ranges.after.length > 0) {
     compact.changed_ranges = item.changed_ranges
   }
+  if (item.prior_finding_ranges?.length > 0) {
+    compact.prior_finding_ranges = item.prior_finding_ranges
+  }
   if (item.metadata_changes.length > 0) compact.metadata_changes = item.metadata_changes
   return compact
 }
 
 function queueTarget(target) {
-  const { scope_digest: _scopeDigest, ...semanticTarget } = target
+  const { scope_digest: _scopeDigest, prior_run_dir: _priorRunDir, ...semanticTarget } = target
   if (semanticTarget.mode === 'files') return { mode: semanticTarget.mode }
   return semanticTarget
 }
@@ -780,6 +1008,12 @@ function createRun(collection, runRoot) {
         before: beforeMetadata,
         after: afterMetadata,
         changed_ranges: record.ranges,
+        ...(record.prior_finding_ranges?.length
+          ? { prior_finding_ranges: record.prior_finding_ranges }
+          : {}),
+        ...(record.prior_finding_codes?.length
+          ? { prior_finding_codes: record.prior_finding_codes }
+          : {}),
         metadata_changes: record.metadata_changes,
         patch_sha256: sha256(record.patch),
       },
@@ -866,10 +1100,16 @@ export function prepareReview(options = {}) {
   const files = options.files ?? []
   let collection
   if (files.length > 0) {
-    if (options.base || options.head) {
-      throw new ReviewRuntimeError('CONFLICTING_TARGETS', '--file 不能与 --base/--head 同时使用')
+    if (options.base || options.head || options.sinceRun) {
+      throw new ReviewRuntimeError('CONFLICTING_TARGETS', '--file 不能与 --base/--head/--since-run 同时使用')
     }
     collection = collectExplicitFiles(candidateRepository, files)
+  } else if (options.sinceRun) {
+    if (options.base || options.head) {
+      throw new ReviewRuntimeError('CONFLICTING_TARGETS', '--since-run 不能与 --base/--head 同时使用')
+    }
+    const repository = gitRepositoryRoot(candidateRepository)
+    collection = collectSinceRun(repository, options.sinceRun)
   } else {
     const repository = gitRepositoryRoot(candidateRepository)
     collection = options.base
@@ -983,6 +1223,15 @@ function inputDrift(manifest) {
     const { scopeDigest } = workspaceChangeSet(manifest.repository, currentHead)
     if (scopeDigest !== manifest.target.scope_digest) {
       return 'staged、unstaged 或 untracked 文件集合在准备后发生变化'
+    }
+  }
+  if (manifest.target.mode === 'since_run') {
+    const currentHead = gitText(manifest.repository, ['rev-parse', '--verify', 'HEAD^{commit}'])
+    if (currentHead !== manifest.target.head_commit) {
+      return `HEAD 已从 ${manifest.target.head_commit} 变为 ${currentHead}`
+    }
+    if (sinceRunWorkspaceDigest(manifest.repository, currentHead) !== manifest.target.scope_digest) {
+      return '工作区文件集合或内容在准备后发生变化'
     }
   }
   if (manifest.target.mode === 'range') return null
@@ -1241,7 +1490,23 @@ function normalizeFinding(run, finding, index) {
       actual: normalizedExistingCode,
     })
   }
-  if (run.manifest.target.mode !== 'files') {
+  if (run.manifest.target.mode === 'since_run') {
+    const inRepairDelta = item.changed_ranges[finding.side].some((range) =>
+      intervalsOverlap(finding.start_line, finding.end_line, range),
+    )
+    const inPriorFinding =
+      finding.side === 'after' &&
+      ((item.prior_finding_ranges ?? []).some((range) =>
+        intervalsOverlap(finding.start_line, finding.end_line, range),
+      ) ||
+        (item.prior_finding_codes ?? []).includes(normalizedExistingCode))
+    if (!inRepairDelta && !inPriorFinding && !HIGH_RISK_SEVERITIES.has(finding.severity)) {
+      throw new ReviewRuntimeError(
+        'FINDING_OUTSIDE_REPAIR_DELTA',
+        `Finding ${index + 1} 为 ${finding.severity}，在增量复核中必须位于本轮修复变更行或上一轮确认发现位置`,
+      )
+    }
+  } else if (run.manifest.target.mode !== 'files') {
     const changedRanges = item.changed_ranges[finding.side]
     if (!changedRanges.some((range) => intervalsOverlap(finding.start_line, finding.end_line, range))) {
       throw new ReviewRuntimeError('FINDING_NOT_ON_CHANGED_LINE', `Finding ${index + 1} 未覆盖变更行`)
@@ -1631,6 +1896,7 @@ function parseOptions(tokens) {
 function help() {
   return `Usage:
   review.mjs prepare [--repo PATH] [--run-root PATH]
+  review.mjs prepare [--repo PATH] --since-run PATH [--run-root PATH]
   review.mjs prepare [--repo PATH] --base REF [--head REF]
   review.mjs prepare [--repo PATH] --file PATH [--file PATH ...]
   review.mjs mark --run PATH (--item ID | --path PATH [--source SOURCE]) --status reviewed|skipped|failed [--reason TEXT]

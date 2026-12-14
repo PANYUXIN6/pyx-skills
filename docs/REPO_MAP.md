@@ -8,7 +8,7 @@ authority_status: observed
 ## 顶层结构
 
 - `repo-map-first/`：在代码归属不明、跨模块边界或地图可疑时定位行为改动；显式查看或使用只核对并报告，创建或修复按请求修改文档，并维护实现导致的结构变化。
-- `review-design-contracts/`：使用分层 Codex Native subagent 审查 Markdown 设计文档，最终由人工决定是否进入修复队列。
+- `review-design-contracts/`：使用分层宿主 Native subagent（Codex 或 Antigravity）审查 Markdown 设计文档，最终由人工决定是否进入修复队列。
 - `code-review/`：仅在用户明确要求发现问题、评估质量、验证正确性或生成审查结论时，先区分低风险局部核对与正式审查，正式分支再按目标和维度路由日常、验收与专项代码审查；单纯阅读、解释、梳理或追踪实现不会启动 Runner。
 - `brainstorming/`：按不确定性、影响范围和可逆性选择快速执行、设计简报或完整设计；依赖实现拆分为受共享契约约束且可独立验证的切片，并按需提供可视化设计伴侣。
 - `using-superpowers/`：在跨 skill 选择会实质改变流程时组织最小有用集合；单一明显匹配可直接进入领域 skill，组合需求由 Router 协调。

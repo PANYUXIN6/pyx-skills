@@ -18,7 +18,13 @@ node <skill-directory>/scripts/review.mjs prepare --repo <repository>
 node <skill-directory>/scripts/review.mjs prepare --repo <repository> --base <base-ref> --head <head-ref>
 ```
 
-Codex 查明完整语义范围后的当前状态审查。该模式接受普通目录，不要求 Git 或差异：
+基于上一轮已完成审查运行的增量修复复核（仅纳入相对上一轮冻结快照发生变化的修复文件及上一轮未核销确认发现所在文件，队列同时携带 `prior_findings` 供逐条核销）：
+
+```bash
+node <skill-directory>/scripts/review.mjs prepare --repo <repository> --since-run <prior-run-directory>
+```
+
+宿主代理查明完整语义范围后的当前状态审查。该模式接受普通目录，不要求 Git 或差异：
 
 ```bash
 node <skill-directory>/scripts/review.mjs prepare --repo <repository> --file <path> --file <path>
@@ -54,7 +60,7 @@ node <skill-directory>/scripts/review.mjs mark --run <run-directory> --item <ite
 node <skill-directory>/scripts/review.mjs validate --run <run-directory> --input <candidate-findings.json>
 ```
 
-源码发现使用 `anchor_kind: line`。在 Git 工作区和对比模式下，该行必须与相应已暂存、未暂存或范围项目的变更范围重叠；显式当前状态文件可以使用任一准确的当前行。`existing_code` 必须与规范化的冻结行完全一致。
+源码发现使用 `anchor_kind: line`。在 Git 工作区和对比模式下，该行必须与相应已暂存、未暂存或范围项目的变更范围重叠；在 `--since-run` 增量复核模式下，新提出的 P2/P3 必须与本轮修复变更行（或上一轮确认发现原位置）重叠，仅 P0/P1 允许在同一受审项目内作为首轮漏检升级锚定；显式当前状态文件可以使用任一准确的当前行。`existing_code` 必须与规范化的冻结行完全一致。
 
 只有纯元数据证据使用 `anchor_kind: file`。从该项目的 `metadata_changes` 复制一个或多个准确字符串；Runner 会拒绝虚构的元数据。
 
