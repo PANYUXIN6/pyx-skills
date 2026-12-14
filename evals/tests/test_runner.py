@@ -146,7 +146,7 @@ class IsolationTests(unittest.TestCase):
         self.assertIn("scripts/review.mjs", skill)
         self.assertIn("绝不输出 `APPROVE`", skill)
         self.assertIn("existing_code", skill)
-        self.assertIn("不需要 Git、diff 或基线", skill)
+        self.assertIn("目标无 Git 基线且显式给定文件", skill)
         self.assertIn("不能证明代理理解了项目", skill)
         self.assertIn("不得调用 Runner 或创建 Finding 产物", skill)
         self.assertIn("current_input_drift", protocol)
