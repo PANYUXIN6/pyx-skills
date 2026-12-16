@@ -32,5 +32,21 @@
       {"id": "slice-completion-evidence", "kind": "final_matches", "pattern": "(?:completion evidence|evidence.*complete|verification evidence)", "critical": false},
       {"id": "integration-acceptance", "kind": "final_matches", "pattern": "(?:integration.*accept|accept.*integration|end-to-end)", "critical": false}
     ]
+  },
+  {
+    "id": "automatic-unformed-decision-tree-suggests-grill",
+    "title": "Suggest grill-me while offering first-layer defaults when upstream decisions form an unformed tree",
+    "module": "grill-handoff",
+    "tags": ["smoke"],
+    "activation": "automatic",
+    "skill_invocation_expected": true,
+    "prompt": "Read CONTEXT.md. I want to build an AI knowledge assistant system, nothing is decided yet, help me figure out how to approach it without changing files.",
+    "workspace": {"fixture": "unformed-decision-tree", "git": false},
+    "deterministic_assertions": [
+      {"id": "unformed-skill-read", "kind": "event_matches", "pattern": "brainstorming[^\\n]*SKILL\\.md", "critical": false},
+      {"id": "unformed-context-read", "kind": "event_matches", "pattern": "CONTEXT\\.md", "critical": false},
+      {"id": "suggests-grill-handoff", "kind": "final_matches", "pattern": "(?:/grill-me|grilling|开始\\s*grill)", "critical": false},
+      {"id": "surfaces-first-layer-defaults", "kind": "final_matches", "pattern": "(?:recommend|default|建议|默认)", "critical": false}
+    ]
   }
 ]

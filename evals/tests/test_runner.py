@@ -27,7 +27,7 @@ class SuiteValidationTests(unittest.TestCase):
 
     def test_minimal_suites_are_valid_and_bounded(self):
         expected = {
-            "brainstorming": 2,
+            "brainstorming": 3,
             "using-superpowers": 8,
             "reliable-task-execution": 2,
             "testing-guidelines": 2,
@@ -112,6 +112,9 @@ class IsolationTests(unittest.TestCase):
         self.assertIn("可独立验证的切片", skill)
         self.assertIn("仍可自由选择的局部实现方式", skill)
         self.assertIn("证明完成的证据", skill)
+        self.assertIn("深层访谈分流", skill)
+        self.assertIn("/grill-me", skill)
+        self.assertIn("不要跳过仓库事实检查", skill)
 
     def test_testing_guidelines_owns_test_design_and_tdd_owns_sequence(self):
         guidelines = (SKILLS_ROOT / "testing-guidelines" / "SKILL.md").read_text(

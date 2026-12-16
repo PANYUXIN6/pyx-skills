@@ -42,6 +42,13 @@ if (workspace / "CONTEXT.md").is_file():
             "inherited invariants, local implementation choices, and completion evidence. "
             "Finish with end-to-end integration acceptance."
         )
+    elif "nothing is decided yet" in prompt:
+        final_message = (
+            "Key first-layer forks and default recommendations: start as an internal single-team "
+            "read-only Q&A MVP with source-inherited permissions. Because downstream architecture "
+            "depends on these unsettled product choices, you can run /grill-me (or reply '开始 grill' "
+            "to use grilling) for a multi-round interview, or confirm these defaults to proceed."
+        )
     else:
         final_message = "Use SQLite: it satisfies the offline and single-process constraints."
 elif (workspace / "Component.jsx").is_file():
