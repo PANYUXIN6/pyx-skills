@@ -18,7 +18,7 @@ node <skill-directory>/scripts/review.mjs prepare --repo <repository>
 node <skill-directory>/scripts/review.mjs prepare --repo <repository> --base <base-ref> --head <head-ref>
 ```
 
-基于上一轮已完成审查运行的增量修复复核（仅纳入相对上一轮冻结快照发生变化的修复文件及上一轮未核销确认发现所在文件，队列同时携带 `prior_findings` 供逐条核销）：
+基于上一轮已完成审查运行的增量修复复核（纳入相对上一轮冻结快照发生变化的修复文件、上一轮未审结文件 `prior_unreviewed` 及未核销确认发现所在文件；队列同时携带 `review_round`、`chain_approvable`、`chain_approval_blockers` 及富含 `contract`、`trigger`、`fix_direction`、`blocking`、`consecutive_rounds` 的 `prior_findings` 供逐条核销）：
 
 ```bash
 node <skill-directory>/scripts/review.mjs prepare --repo <repository> --since-run <prior-run-directory>
@@ -54,7 +54,7 @@ node <skill-directory>/scripts/review.mjs mark --run <run-directory> --item <ite
 
 ## 验证候选发现
 
-将符合 `findings.schema.json` 的 schema-version-2 候选发现写入临时 JSON 文件。每条 Finding 绑定一个 Manifest `item_id`，然后运行：
+将符合 `findings.schema.json` 的 schema-version-3 候选发现写入临时 JSON 文件。每条 Finding 绑定一个 Manifest `item_id` 并声明违反的单一 `contract`（候选 `blocking` 选填；若填写则 `P0/P1` 必须为 `true`、`P3` 必须为 `false`），在 `--since-run` 模式下还须通过 `prior_finding_verifications` 逐条为 `prior_findings` 中的全部阻断项记录 `resolved`、`still_open`（须关联带 `prior_finding_id` 的候选 Finding）或 `unverified`，然后运行：
 
 ```bash
 node <skill-directory>/scripts/review.mjs validate --run <run-directory> --input <candidate-findings.json>
@@ -68,30 +68,35 @@ node <skill-directory>/scripts/review.mjs validate --run <run-directory> --input
 
 ## 质疑候选项
 
-验证后的候选集非空时，遵循 `references/finding-challenge.md`，在符合 `references/challenges.schema.json` 的文档中为每个候选项记录恰好一个裁决：
+验证后的候选集非空时，遵循 `references/finding-challenge.md`，在符合 `references/challenges.schema.json`（schema-version-2）的文档中为每个候选项记录恰好一个裁决：
 
 ```bash
 node <skill-directory>/scripts/review.mjs challenge --run <run-directory> --input <candidate-challenges.json>
 ```
 
-命令拒绝缺失、重复或不属于当前运行的 Finding ID。它将完整裁决记录写入 `finding-challenges.json`，且只把 `confirmed` 候选项投影到 `confirmed-findings.json`。确认裁决可以重新分类最终 P0–P3 严重性；候选项原严重性仍保留以追溯来源。`refuted` 和 `insufficient_evidence` 候选项绝不进入确认投影。
+命令拒绝缺失、重复或不属于当前运行的 Finding ID。它将完整裁决记录写入 `finding-challenges.json`，且只把 `confirmed` 候选项投影到 `confirmed-findings.json`。确认裁决重新定案 `final_severity` 与必填 `blocking`（Runner 按 `final_severity` 强制 `P0/P1 -> true`、`P3 -> false`、`P2 -> boolean`，不沿用候选旧判断；但若关联未解决的历史阻断发现，则后继确认发现必须保留 `blocking: true`，只有 `resolved` 能解除历史阻断义务），并用 `severity_reason` 解释两者；对于关联 `prior_finding_id` 的确认发现，仅当本轮改动实际触及原问题锚点或当前发现锚点时才累加 `consecutive_rounds`（同文件无关位置修改不计入），达到 `3`（连续两次修复未闭合）时标记 `design_reassessment_required: true`。`refuted` 和 `insufficient_evidence` 候选项绝不进入确认投影。
 
 Runner 记录声明的质疑模式和验证者来源，但不能证明独立验证者确实隔离，也不能证明其语义裁决正确。后续 `validate` 或 `mark` 会清除质疑投影。
 
-## 完成运行
+## 记录验证证据并完成运行
 
-只有覆盖、候选项验证及所有必要质疑完成后，才请求预期结论：
+申请 `APPROVE` 需要符合 `references/verification.schema.json`（schema-version-1）、与当前运行 `input_digest` 精确绑定的验证记录（`status` 为 `passed` 且含通过检查，或带明确理由的 `not_applicable`）：
 
 ```bash
+node <skill-directory>/scripts/review.mjs verify --run <run-directory> --input <verification.json>
 node <skill-directory>/scripts/review.mjs finalize --run <run-directory> --conclusion APPROVE
 ```
 
-允许的结论由确认发现和质疑处置确定性推导：
+也可直接在 `finalize` 中传入 `--verification <verification.json>`。若审查已完成且无阻断项、仅缺少验证证据而先以 `COMMENT` 结束（`awaiting_verification: true`），只要工作区与 Git 索引未发生输入漂移，后续补交匹配的验证证据后可对该运行再次执行 `finalize --conclusion APPROVE` 直接收口（普通空范围运行与历史 v2 只读运行除外）。
 
-- 声明的处置为空或不完整（包括排除输入）：可选 `COMMENT`；有已确认的阻塞发现时还可选 `REQUEST_CHANGES`。
-- 存在 `scope_status: expanded` 或 P0/P1 的 `insufficient_evidence`：可选 `COMMENT`；如还有已确认的阻塞发现，也可选 `REQUEST_CHANGES`。
-- 声明处置完整且有已确认 P0–P2：可选 `COMMENT` 或 `REQUEST_CHANGES`。
-- 声明处置完整、仅有已确认 P3 或没有已确认发现、没有未解决 P0/P1 候选项且未扩展范围：可选 `COMMENT` 或 `APPROVE`。
+允许的结论由确认发现、质疑处置、验证证据与历史链核销状态确定性推导：
+
+- 声明的处置为空或不完整（包括各 Git 分层未审结项及排除输入），或存在未核销的上一轮阻断项（`unverified`，或标记 `still_open` 但关联候选未被确认为阻断发现）：可选 `COMMENT`；有已确认的阻塞发现（`blocking: true`）时还可选 `REQUEST_CHANGES`。
+- 存在 `scope_status: expanded`、P0/P1 的 `insufficient_evidence`，或 `--since-run` 历史链存在不可批准阻断项（`chain_approvable: false`，如历史范围扩张、历史未解决高风险候选、无法证明已在当前 `HEAD`/索引/工作区完成补审或已消失的历史分层未审变更，或旧版 v2 未核销中间运行）：可选 `COMMENT`；如还有已确认的阻塞发现，也可选 `REQUEST_CHANGES`。
+- 声明处置完整且有已确认 `blocking: true` 发现（全部 P0/P1、阻断型 P2 及 `still_open` 历史阻断后继项）：可选 `COMMENT` 或 `REQUEST_CHANGES`。
+- 声明处置完整、无已确认 `blocking: true` 发现（允许存在已确认的 `blocking: false` 的 P2 或 P3）、无未解决 P0/P1 候选项、未扩展范围、`--since-run` 历史阻断项全部核销为 `resolved` 且 `chain_approvable: true`：验证证据未就绪（`missing`/`pending`/`failed`）时仅可选 `COMMENT`（标记 `awaiting_verification: true`）；验证证据已通过或确认不适用（`verification_ready: true`）时可选 `COMMENT` 或 `APPROVE`。
+
+历史 schema-version-2 运行目录保持只读兼容与原始摘要校验：作为 `--since-run` 上游读取时，缺少 `blocking` 的历史 `P0–P2` 按阻断项处理，缺少 `contract` 时标记 `contract_missing: true` 并透传 `contract_source`、触发条件与修复方向；若历史链包含未记录逐条核销的旧版 v2 中间复核运行且其上游存在阻断项，则允许继续增量复核但禁止整链自动 `APPROVE`。
 
 证据不足的 P2/P3 是必须说明的剩余风险，但不会机械地阻止批准。主审代理仍须应用所选流程的验收标准，并准确报告必要检查状态；Runner 不运行目标提供的命令，也不证明满足需求。
 

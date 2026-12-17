@@ -5,7 +5,7 @@
   "additionalProperties": false,
   "required": ["schema_version", "findings"],
   "properties": {
-    "schema_version": {"const": 2},
+    "schema_version": {"const": 3},
     "findings": {
       "type": "array",
       "items": {
@@ -14,6 +14,10 @@
           {"$ref": "#/$defs/file_finding"}
         ]
       }
+    },
+    "prior_finding_verifications": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/prior_finding_verification"}
     }
   },
   "$defs": {
@@ -30,6 +34,7 @@
         "start_line",
         "end_line",
         "existing_code",
+        "contract",
         "trigger",
         "impact",
         "evidence",
@@ -38,6 +43,8 @@
       "properties": {
         "item_id": {"type": "string", "minLength": 1},
         "severity": {"enum": ["P0", "P1", "P2", "P3"]},
+        "blocking": {"type": "boolean"},
+        "prior_finding_id": {"type": "string", "minLength": 1},
         "title": {"type": "string", "minLength": 1},
         "path": {"type": "string", "minLength": 1},
         "anchor_kind": {"const": "line"},
@@ -45,6 +52,7 @@
         "start_line": {"type": "integer", "minimum": 1},
         "end_line": {"type": "integer", "minimum": 1},
         "existing_code": {"type": "string", "minLength": 1},
+        "contract": {"type": "string", "minLength": 1},
         "trigger": {"type": "string", "minLength": 1},
         "impact": {"type": "string", "minLength": 1},
         "evidence": {"type": "string", "minLength": 1},
@@ -61,6 +69,7 @@
         "path",
         "anchor_kind",
         "metadata_changes",
+        "contract",
         "trigger",
         "impact",
         "evidence",
@@ -69,6 +78,8 @@
       "properties": {
         "item_id": {"type": "string", "minLength": 1},
         "severity": {"enum": ["P0", "P1", "P2", "P3"]},
+        "blocking": {"type": "boolean"},
+        "prior_finding_id": {"type": "string", "minLength": 1},
         "title": {"type": "string", "minLength": 1},
         "path": {"type": "string", "minLength": 1},
         "anchor_kind": {"const": "file"},
@@ -78,10 +89,21 @@
           "uniqueItems": true,
           "items": {"type": "string", "minLength": 1}
         },
+        "contract": {"type": "string", "minLength": 1},
         "trigger": {"type": "string", "minLength": 1},
         "impact": {"type": "string", "minLength": 1},
         "evidence": {"type": "string", "minLength": 1},
         "fix_direction": {"type": "string", "minLength": 1}
+      }
+    },
+    "prior_finding_verification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["prior_finding_id", "status", "evidence"],
+      "properties": {
+        "prior_finding_id": {"type": "string", "minLength": 1},
+        "status": {"enum": ["resolved", "still_open", "unverified"]},
+        "evidence": {"type": "string", "minLength": 1}
       }
     }
   }

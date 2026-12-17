@@ -29,11 +29,37 @@ const FINDINGS_SCHEMA = JSON.parse(
 const CHALLENGES_SCHEMA = JSON.parse(
   readFileSync(path.join(SKILL_DIRECTORY, 'references', 'challenges.schema.json'), 'utf8'),
 )
+const VERIFICATION_SCHEMA = JSON.parse(
+  readFileSync(path.join(SKILL_DIRECTORY, 'references', 'verification.schema.json'), 'utf8'),
+)
 const SCHEMA_VERSION = FINDINGS_SCHEMA.properties.schema_version.const
 const CHALLENGE_SCHEMA_VERSION = CHALLENGES_SCHEMA.properties.schema_version.const
-const BLOCKING_SEVERITIES = new Set(['P0', 'P1', 'P2'])
+const VERIFICATION_SCHEMA_VERSION = VERIFICATION_SCHEMA.properties.schema_version.const
+const SUPPORTED_RUN_SCHEMA_VERSIONS = new Set([2, SCHEMA_VERSION])
+const LEGACY_BLOCKING_SEVERITIES = new Set(['P0', 'P1', 'P2'])
 const HIGH_RISK_SEVERITIES = new Set(['P0', 'P1'])
 const MAX_REVIEW_BYTES = 8 * 1024 * 1024
+
+function isBlockingFinding(finding) {
+  return typeof finding.blocking === 'boolean'
+    ? finding.blocking
+    : LEGACY_BLOCKING_SEVERITIES.has(finding.severity)
+}
+
+function assertBlockingMatchesSeverity(severity, blocking, label) {
+  if (HIGH_RISK_SEVERITIES.has(severity) && blocking !== true) {
+    throw new ReviewRuntimeError(
+      'INVALID_BLOCKING_DECISION',
+      `${label} 的严重性为 ${severity}，blocking 必须为 true`,
+    )
+  }
+  if (severity === 'P3' && blocking !== false) {
+    throw new ReviewRuntimeError(
+      'INVALID_BLOCKING_DECISION',
+      `${label} 的严重性为 P3，blocking 必须为 false`,
+    )
+  }
+}
 const LOCK_WAIT_MILLISECONDS = 10_000
 const LOCK_POLL_MILLISECONDS = 25
 const LOCK_INITIALIZATION_GRACE_MILLISECONDS = 1_000
@@ -465,96 +491,103 @@ function workspaceChangeSet(repository, baseCommit) {
   return { changes, scopeDigest }
 }
 
+function inputsEqual(leftInput, leftMeta, rightInput, rightMeta) {
+  if ((leftInput.excluded_reason ?? null) !== (rightInput.excluded_reason ?? null)) return false
+  const sameBytes =
+    (leftInput.buffer === null && rightInput.buffer === null) ||
+    (leftInput.buffer !== null &&
+      rightInput.buffer !== null &&
+      sha256(leftInput.buffer) === sha256(rightInput.buffer))
+  return (
+    sameBytes &&
+    (leftMeta?.git_mode ?? null) === (rightMeta?.git_mode ?? null) &&
+    (leftMeta?.file_type ?? null) === (rightMeta?.file_type ?? null)
+  )
+}
+
+function buildWorkspaceLayerRecord(repository, baseCommit, change) {
+  const source = change.sources[0]
+  const beforePath = change.old_path ?? change.path
+  let patch = Buffer.alloc(0)
+  let beforeInput
+  let afterInput
+  let beforeMetadata
+  let afterMetadata
+  if (source === 'staged') {
+    beforeInput = change.change_type === 'A'
+      ? unavailableInput()
+      : readGitBlobInput(repository, baseCommit, beforePath)
+    afterInput = change.change_type === 'D'
+      ? unavailableInput()
+      : readIndexBlobInput(repository, change.path)
+    beforeMetadata = change.change_type === 'A' ? null : readGitMetadata(repository, baseCommit, beforePath)
+    afterMetadata = change.change_type === 'D' ? null : readIndexMetadata(repository, change.path)
+    if (!beforeInput.excluded_reason && !afterInput.excluded_reason) {
+      patch = runGit(repository, [
+        'diff',
+        '--cached',
+        '--no-ext-diff',
+        '--no-textconv',
+        '--no-color',
+        '--unified=0',
+        '--find-renames',
+        baseCommit,
+        '--',
+        ...new Set([beforePath, change.path]),
+      ])
+    }
+  } else if (source === 'unstaged') {
+    beforeInput = change.change_type === 'A'
+      ? unavailableInput()
+      : readIndexBlobInput(repository, beforePath)
+    afterInput = change.change_type === 'D'
+      ? unavailableInput()
+      : readWorkingTreeInput(repository, change.path)
+    beforeMetadata = change.change_type === 'A' ? null : readIndexMetadata(repository, beforePath)
+    afterMetadata = change.change_type === 'D' ? null : readWorkingTreeMetadata(repository, change.path)
+    if (!beforeInput.excluded_reason && !afterInput.excluded_reason) {
+      patch = runGit(repository, [
+        'diff',
+        '--no-ext-diff',
+        '--no-textconv',
+        '--no-color',
+        '--unified=0',
+        '--find-renames',
+        '--',
+        ...new Set([beforePath, change.path]),
+      ])
+    }
+  } else {
+    beforeInput = unavailableInput()
+    afterInput = readWorkingTreeInput(repository, change.path)
+    beforeMetadata = null
+    afterMetadata = readWorkingTreeMetadata(repository, change.path)
+    patch = afterInput.buffer ?? Buffer.alloc(0)
+  }
+  return {
+    ...change,
+    before: beforeInput.buffer,
+    after: afterInput.buffer,
+    before_metadata: beforeMetadata,
+    after_metadata: afterMetadata,
+    excluded_reason: beforeInput.excluded_reason ?? afterInput.excluded_reason,
+    observed_size_bytes: Math.max(
+      beforeInput.observed_size_bytes ?? 0,
+      afterInput.observed_size_bytes ?? 0,
+    ),
+    patch,
+    ranges:
+      source === 'untracked'
+        ? { before: [], after: allLinesRange(afterInput.buffer) }
+        : parseChangedRanges(patch),
+    metadata_changes: extractMetadataChanges(patch),
+  }
+}
+
 function collectWorkspace(repository) {
   const baseCommit = gitText(repository, ['rev-parse', '--verify', 'HEAD^{commit}'])
   const { changes, scopeDigest } = workspaceChangeSet(repository, baseCommit)
-
-  const records = changes.map((change) => {
-    const source = change.sources[0]
-    const beforePath = change.old_path ?? change.path
-    let patch = Buffer.alloc(0)
-    let before
-    let after
-    let beforeInput
-    let afterInput
-    let beforeMetadata
-    let afterMetadata
-    if (source === 'staged') {
-      beforeInput = change.change_type === 'A'
-        ? unavailableInput()
-        : readGitBlobInput(repository, baseCommit, beforePath)
-      afterInput = change.change_type === 'D'
-        ? unavailableInput()
-        : readIndexBlobInput(repository, change.path)
-      before = beforeInput.buffer
-      after = afterInput.buffer
-      beforeMetadata = change.change_type === 'A' ? null : readGitMetadata(repository, baseCommit, beforePath)
-      afterMetadata = change.change_type === 'D' ? null : readIndexMetadata(repository, change.path)
-      if (!beforeInput.excluded_reason && !afterInput.excluded_reason) {
-        patch = runGit(repository, [
-          'diff',
-          '--cached',
-          '--no-ext-diff',
-          '--no-textconv',
-          '--no-color',
-          '--unified=0',
-          '--find-renames',
-          baseCommit,
-          '--',
-          ...new Set([beforePath, change.path]),
-        ])
-      }
-    } else if (source === 'unstaged') {
-      beforeInput = change.change_type === 'A'
-        ? unavailableInput()
-        : readIndexBlobInput(repository, beforePath)
-      afterInput = change.change_type === 'D'
-        ? unavailableInput()
-        : readWorkingTreeInput(repository, change.path)
-      before = beforeInput.buffer
-      after = afterInput.buffer
-      beforeMetadata = change.change_type === 'A' ? null : readIndexMetadata(repository, beforePath)
-      afterMetadata = change.change_type === 'D' ? null : readWorkingTreeMetadata(repository, change.path)
-      if (!beforeInput.excluded_reason && !afterInput.excluded_reason) {
-        patch = runGit(repository, [
-          'diff',
-          '--no-ext-diff',
-          '--no-textconv',
-          '--no-color',
-          '--unified=0',
-          '--find-renames',
-          '--',
-          ...new Set([beforePath, change.path]),
-        ])
-      }
-    } else {
-      beforeInput = unavailableInput()
-      afterInput = readWorkingTreeInput(repository, change.path)
-      before = beforeInput.buffer
-      after = afterInput.buffer
-      beforeMetadata = null
-      afterMetadata = readWorkingTreeMetadata(repository, change.path)
-      patch = after ?? Buffer.alloc(0)
-    }
-    return {
-      ...change,
-      before,
-      after,
-      before_metadata: beforeMetadata,
-      after_metadata: afterMetadata,
-      excluded_reason: beforeInput.excluded_reason ?? afterInput.excluded_reason,
-      observed_size_bytes: Math.max(
-        beforeInput.observed_size_bytes ?? 0,
-        afterInput.observed_size_bytes ?? 0,
-      ),
-      patch,
-      ranges:
-        source === 'untracked'
-          ? { before: [], after: allLinesRange(after) }
-          : parseChangedRanges(patch),
-      metadata_changes: extractMetadataChanges(patch),
-    }
-  })
+  const records = changes.map((change) => buildWorkspaceLayerRecord(repository, baseCommit, change))
 
   return {
     repository,
@@ -702,6 +735,297 @@ function loadPriorConfirmedFindings(priorRun) {
   return JSON.parse(bytes.toString('utf8')).findings ?? []
 }
 
+function loadPriorValidatedDocument(priorRun) {
+  const record = priorRun.state.validated_findings
+  if (!record?.path) return { findings: [], prior_finding_verifications: [] }
+  const bytes = readFileSync(record.path)
+  if (sha256(bytes) !== record.sha256) {
+    throw new ReviewRuntimeError('VALIDATED_FINDINGS_INTEGRITY_FAILED', '历史 validated findings 摘要不匹配')
+  }
+  return JSON.parse(bytes.toString('utf8'))
+}
+
+function inspectPriorHazards(priorRun, validatedDocument) {
+  const record = priorRun.state.finding_challenges
+  if (!record?.path) return { hasUnresolvedHighRisk: false, hasScopeExpansion: false }
+  const bytes = readFileSync(record.path)
+  if (sha256(bytes) !== record.sha256) {
+    throw new ReviewRuntimeError('CHALLENGE_INTEGRITY_FAILED', '历史 finding challenges 摘要不匹配')
+  }
+  const challenges = JSON.parse(bytes.toString('utf8')).challenges ?? []
+  const candidateById = new Map((validatedDocument.findings ?? []).map((f) => [f.id, f]))
+  return {
+    hasScopeExpansion: challenges.some((c) => c.scope_status === 'expanded'),
+    hasUnresolvedHighRisk: challenges.some(
+      (c) =>
+        c.verdict === 'insufficient_evidence' &&
+        HIGH_RISK_SEVERITIES.has(candidateById.get(c.finding_id)?.severity),
+    ),
+  }
+}
+
+function projectPriorFinding(finding, sourceRun) {
+  const blocking = isBlockingFinding(finding)
+  const sourceItem = sourceRun.manifest.items.find((item) => item.id === finding.item_id)
+  const needsPriorBefore =
+    Boolean(sourceItem?.before?.file) &&
+    (finding.side === 'before' || sourceItem.after === null)
+  return {
+    id: finding.id,
+    severity: finding.severity,
+    blocking,
+    title: finding.title,
+    path: finding.path,
+    anchor_kind: finding.anchor_kind,
+    ...(finding.anchor_kind === 'line'
+      ? {
+          side: finding.side,
+          start_line: finding.start_line,
+          end_line: finding.end_line,
+          existing_code: finding.existing_code,
+        }
+      : { metadata_changes: finding.metadata_changes }),
+    ...(needsPriorBefore
+      ? {
+          prior_before_buffer: readFileSync(path.join(sourceRun.runDirectory, sourceItem.before.file)),
+          prior_before_metadata: {
+            git_mode: sourceItem.before.git_mode,
+            file_type: sourceItem.before.file_type,
+          },
+        }
+      : {}),
+    contract: finding.contract ?? null,
+    contract_source: finding.challenge?.contract_source ?? null,
+    ...(finding.contract ? {} : { contract_missing: true }),
+    trigger: finding.trigger ?? null,
+    fix_direction: finding.fix_direction ?? null,
+    consecutive_rounds: finding.consecutive_rounds ?? 1,
+  }
+}
+
+const ABSENT_FINGERPRINT = Object.freeze({
+  sha256: null,
+  git_mode: null,
+  file_type: null,
+  excluded_reason: null,
+})
+
+function snapshotFingerprint(snapshot, excludedReason = null) {
+  return {
+    sha256: snapshot?.sha256 ?? null,
+    git_mode: snapshot?.git_mode ?? null,
+    file_type: snapshot?.file_type ?? null,
+    excluded_reason: excludedReason ?? null,
+  }
+}
+
+function inputFingerprint(input, metadata) {
+  return {
+    sha256: input.buffer ? sha256(input.buffer) : null,
+    git_mode: metadata?.git_mode ?? null,
+    file_type: metadata?.file_type ?? null,
+    excluded_reason: input.excluded_reason ?? null,
+  }
+}
+
+function fingerprintKey(fp) {
+  if (!fp || fp.excluded_reason !== null) return null
+  return `${fp.sha256 ?? 'none'}:${fp.git_mode ?? 'none'}:${fp.file_type ?? 'none'}`
+}
+
+function computeReachableKeys(rootFp, edges) {
+  const reachable = new Set()
+  const rootKey = fingerprintKey(rootFp)
+  if (rootKey === null) return reachable
+  reachable.add(rootKey)
+  const queue = [rootKey]
+  while (queue.length > 0) {
+    const current = queue.shift()
+    for (const [fromFp, toFp] of edges) {
+      if (fingerprintKey(fromFp) !== current) continue
+      const nextKey = fingerprintKey(toFp)
+      if (nextKey !== null && !reachable.has(nextKey)) {
+        reachable.add(nextKey)
+        queue.push(nextKey)
+      }
+    }
+  }
+  return reachable
+}
+
+function isReachable(reachableKeys, fp) {
+  const key = fingerprintKey(fp)
+  return key !== null && reachableKeys.has(key)
+}
+
+function analyzePriorChain(chain) {
+  const activeBlocking = new Map()
+  const latestNonBlocking = []
+  const stagedStateByPath = new Map()
+  const worktreeReviewedByPath = new Map()
+  const reviewedEdgesByPath = new Map()
+  const pathsWithUnreviewedHistory = new Set()
+  const blockers = new Set()
+  let totalReviewedItems = 0
+
+  for (let index = chain.length - 1; index >= 0; index -= 1) {
+    const run = chain[index]
+    const validatedDoc = loadPriorValidatedDocument(run)
+    const confirmed = loadPriorConfirmedFindings(run)
+    const hazards = inspectPriorHazards(run, validatedDoc)
+    if (hazards.hasScopeExpansion) blockers.add('prior_scope_expansion')
+    if (hazards.hasUnresolvedHighRisk) blockers.add('prior_unresolved_high_risk')
+
+    const stateById = new Map(run.state.items.map((item) => [item.id, item]))
+    const nonStagedByPath = new Map()
+    for (const manifestItem of run.manifest.items) {
+      const stateItem = stateById.get(manifestItem.id)
+      const beforeFp = snapshotFingerprint(manifestItem.before, manifestItem.excluded_reason)
+      const afterFp = snapshotFingerprint(manifestItem.after, manifestItem.excluded_reason)
+      if (stateItem.status === 'reviewed') {
+        totalReviewedItems += 1
+        if (manifestItem.excluded_reason === null) {
+          const edges = reviewedEdgesByPath.get(manifestItem.path) ?? []
+          edges.push([beforeFp, afterFp])
+          if (manifestItem.old_path) {
+            edges.push([ABSENT_FINGERPRINT, afterFp])
+            const oldEdges = reviewedEdgesByPath.get(manifestItem.old_path) ?? []
+            oldEdges.push([beforeFp, ABSENT_FINGERPRINT])
+            reviewedEdgesByPath.set(manifestItem.old_path, oldEdges)
+          }
+          reviewedEdgesByPath.set(manifestItem.path, edges)
+        }
+      } else {
+        pathsWithUnreviewedHistory.add(manifestItem.path)
+        if (manifestItem.old_path) pathsWithUnreviewedHistory.add(manifestItem.old_path)
+      }
+      if (manifestItem.sources[0] === 'staged') {
+        const existingStaged = stagedStateByPath.get(manifestItem.path)
+        const basePreserved =
+          !existingStaged ||
+          existingStaged.reviewed ||
+          fingerprintKey(beforeFp) === fingerprintKey(existingStaged.before)
+        stagedStateByPath.set(manifestItem.path, {
+          reviewed: stateItem.status === 'reviewed' && basePreserved,
+          before: existingStaged && !existingStaged.reviewed ? existingStaged.before : beforeFp,
+          sha256: manifestItem.after?.sha256 ?? null,
+          git_mode: manifestItem.after?.git_mode ?? null,
+          file_type: manifestItem.after?.file_type ?? null,
+          excluded_reason: manifestItem.excluded_reason ?? null,
+        })
+      } else {
+        const group = nonStagedByPath.get(manifestItem.path) ?? []
+        group.push(stateItem)
+        nonStagedByPath.set(manifestItem.path, group)
+      }
+    }
+    for (const [itemPath, items] of nonStagedByPath.entries()) {
+      worktreeReviewedByPath.set(itemPath, items.every((item) => item.status === 'reviewed'))
+    }
+
+    if (index < chain.length - 1) {
+      if (run.manifest.schema_version < 3) {
+        if (activeBlocking.size > 0) {
+          blockers.add('legacy_unverified_prior_findings')
+          activeBlocking.clear()
+        }
+      } else {
+        const verifications = new Map(
+          (validatedDoc.prior_finding_verifications ?? []).map((v) => [v.prior_finding_id, v]),
+        )
+        const reopenedBlockingIds = new Set(
+          confirmed
+            .filter((f) => isBlockingFinding(f))
+            .map((f) => f.prior_finding_id)
+            .filter(Boolean),
+        )
+        for (const priorId of [...activeBlocking.keys()]) {
+          const verification = verifications.get(priorId)
+          if (!verification) blockers.add('incomplete_prior_verifications')
+          else if (
+            verification.status === 'resolved' ||
+            (verification.status === 'still_open' && reopenedBlockingIds.has(priorId))
+          ) {
+            activeBlocking.delete(priorId)
+          }
+        }
+      }
+    }
+
+    for (const finding of confirmed) {
+      const projected = projectPriorFinding(finding, run)
+      if (projected.blocking) activeBlocking.set(projected.id, projected)
+      else if (index === 0) latestNonBlocking.push(projected)
+    }
+  }
+
+  const unreviewedWorktreePaths = new Set(
+    [...worktreeReviewedByPath.entries()].filter(([, reviewed]) => !reviewed).map(([p]) => p),
+  )
+  return {
+    priorFindings: [...activeBlocking.values(), ...latestNonBlocking],
+    stagedStateByPath,
+    unreviewedWorktreePaths,
+    reviewedEdgesByPath,
+    pathsWithUnreviewedHistory,
+    totalReviewedItems,
+    chainApprovalBlockers: [...blockers],
+  }
+}
+
+function isReviewableRecord(record) {
+  const reviewBuffer = record.after ?? record.before
+  return (
+    !record.excluded_reason &&
+    ((reviewBuffer !== null && isText(reviewBuffer)) ||
+      (reviewBuffer === null && record.metadata_changes.length > 0))
+  )
+}
+
+function recordEdge(record) {
+  return [
+    {
+      sha256: record.before ? sha256(record.before) : null,
+      git_mode: record.before_metadata?.git_mode ?? null,
+      file_type: record.before_metadata?.file_type ?? null,
+      excluded_reason: record.excluded_reason ?? null,
+    },
+    {
+      sha256: record.after ? sha256(record.after) : null,
+      git_mode: record.after_metadata?.git_mode ?? null,
+      file_type: record.after_metadata?.file_type ?? null,
+      excluded_reason: record.excluded_reason ?? null,
+    },
+  ]
+}
+
+function resolveVerifiedPriorFileState(chain, filePath, reachableKeys, rootBaseline) {
+  for (const run of chain) {
+    const stateById = new Map(run.state.items.map((item) => [item.id, item]))
+    const matching = run.manifest.items.filter((item) => {
+      if (item.path !== filePath || stateById.get(item.id)?.status !== 'reviewed') return false
+      return isReachable(reachableKeys, snapshotFingerprint(item.after, item.excluded_reason))
+    })
+    if (matching.length > 0) {
+      const preferred = matching.find((item) => item.sources[0] !== 'staged') ?? matching[0]
+      if (preferred.after === null) return { input: unavailableInput(), metadata: null }
+      const buffer = readFileSync(path.join(run.runDirectory, preferred.after.file))
+      return {
+        input: availableInput(buffer),
+        metadata: { git_mode: preferred.after.git_mode, file_type: preferred.after.file_type },
+      }
+    }
+    const renamedAway = run.manifest.items.some(
+      (item) =>
+        item.old_path === filePath &&
+        stateById.get(item.id)?.status === 'reviewed' &&
+        isReachable(reachableKeys, ABSENT_FINGERPRINT),
+    )
+    if (renamedAway) return { input: unavailableInput(), metadata: null }
+  }
+  return rootBaseline
+}
+
 function resolvePriorFileState(chain, repository, filePath) {
   for (const run of chain) {
     const matching = run.manifest.items.filter((item) => item.path === filePath)
@@ -735,11 +1059,13 @@ function resolvePriorFileState(chain, repository, filePath) {
 function collectSinceRun(repository, sinceRunPath) {
   const chain = loadPriorRunChain(repository, sinceRunPath)
   const priorRun = chain[0]
-  const priorFindings = loadPriorConfirmedFindings(priorRun)
+  const chainAnalysis = analyzePriorChain(chain)
+  const priorFindings = chainAnalysis.priorFindings
   const currentHead = gitText(repository, ['rev-parse', '--verify', 'HEAD^{commit}'])
   const { changes: workspaceChanges } = workspaceChangeSet(repository, currentHead)
   const rootTarget = chain.at(-1).manifest.target
   const rootCommit = rootTarget.mode === 'range' ? rootTarget.head_commit : rootTarget.base_commit
+  const rootDiffCommit = rootTarget.mode === 'range' ? rootTarget.diff_base : rootTarget.base_commit
   const committedChanges =
     rootCommit === currentHead
       ? []
@@ -758,26 +1084,150 @@ function collectSinceRun(repository, sinceRunPath) {
   }
   for (const finding of priorFindings) candidatePaths.add(finding.path)
 
+  const stagedChangesByPath = new Map(
+    workspaceChanges.filter((c) => c.sources[0] === 'staged').map((c) => [c.path, c]),
+  )
+  const chainApprovalBlockers = new Set(chainAnalysis.chainApprovalBlockers)
+  const liveFingerprintsByPath = new Map()
+  const queuedEdgesByPath = new Map()
+  const emittedPathRecords = new Set()
+  const addQueuedEdge = (edgePath, edge) => {
+    const list = queuedEdgesByPath.get(edgePath) ?? []
+    list.push(edge)
+    queuedEdgesByPath.set(edgePath, list)
+  }
   const diffScratch = mkdtempSync(path.join(os.tmpdir(), 'code-review-since-'))
   const records = []
   try {
     const beforeScratch = path.join(diffScratch, 'before')
     const afterScratch = path.join(diffScratch, 'after')
     for (const filePath of [...candidatePaths].filter(Boolean).sort()) {
-      const prior = resolvePriorFileState(chain, repository, filePath)
+      const rootBaseline = {
+        input: readGitBlobInput(repository, rootDiffCommit, filePath),
+        metadata: readGitMetadata(repository, rootDiffCommit, filePath),
+      }
+      const rootFp = inputFingerprint(rootBaseline.input, rootBaseline.metadata)
+      const headInput =
+        currentHead === rootDiffCommit
+          ? rootBaseline.input
+          : readGitBlobInput(repository, currentHead, filePath)
+      const headMeta =
+        currentHead === rootDiffCommit
+          ? rootBaseline.metadata
+          : readGitMetadata(repository, currentHead, filePath)
+      const headFp = inputFingerprint(headInput, headMeta)
       const afterInput = readWorkingTreeInput(repository, filePath)
+      const afterMetadata = readWorkingTreeMetadata(repository, filePath)
+      const worktreeFp = inputFingerprint(afterInput, afterMetadata)
+      const priorStaged = chainAnalysis.stagedStateByPath.get(filePath)
+      const stagedChange = stagedChangesByPath.get(filePath)
+      const indexInput = !stagedChange
+        ? headInput
+        : stagedChange.change_type === 'D'
+          ? unavailableInput()
+          : readIndexBlobInput(repository, filePath)
+      const indexMeta = !stagedChange
+        ? headMeta
+        : stagedChange.change_type === 'D'
+          ? null
+          : readIndexMetadata(repository, filePath)
+      const indexFp = inputFingerprint(indexInput, indexMeta)
+      liveFingerprintsByPath.set(filePath, { rootFp, headFp, indexFp, worktreeFp })
+
+      const priorEdges = chainAnalysis.reviewedEdgesByPath.get(filePath) ?? []
+      const priorReachableKeys = computeReachableKeys(rootFp, priorEdges)
+      const hasUnreviewedPathHistory = chainAnalysis.pathsWithUnreviewedHistory.has(filePath)
+      const hasOpenUnreviewedStaged = Boolean(
+        priorStaged && !priorStaged.reviewed && !isReachable(priorReachableKeys, priorStaged),
+      )
+      const headPreviouslyVerified =
+        !hasUnreviewedPathHistory || isReachable(priorReachableKeys, headFp)
+      const filePriorFindings = priorFindings.filter((finding) => finding.path === filePath)
+      let emittedStagedCoversWorktree = false
+
+      if (stagedChange) {
+        const indexMatchesWorktree =
+          inputsEqual(indexInput, indexMeta, afterInput, afterMetadata) &&
+          indexInput.excluded_reason === null
+        const stagedAlreadyReviewed =
+          !hasOpenUnreviewedStaged &&
+          Boolean(priorStaged?.reviewed) &&
+          isReachable(priorReachableKeys, indexFp)
+        if (hasOpenUnreviewedStaged || (!stagedAlreadyReviewed && !indexMatchesWorktree)) {
+          const stagedRecord = buildWorkspaceLayerRecord(repository, currentHead, stagedChange)
+          records.push(stagedRecord)
+          emittedPathRecords.add(filePath)
+          if (stagedRecord.old_path) emittedPathRecords.add(stagedRecord.old_path)
+          if (isReviewableRecord(stagedRecord)) {
+            const [beforeFp, afterFp] = recordEdge(stagedRecord)
+            addQueuedEdge(filePath, [beforeFp, afterFp])
+            if (stagedRecord.old_path) {
+              addQueuedEdge(stagedRecord.old_path, [beforeFp, ABSENT_FINGERPRINT])
+              const oldRootFp = inputFingerprint(
+                readGitBlobInput(repository, rootDiffCommit, stagedRecord.old_path),
+                readGitMetadata(repository, rootDiffCommit, stagedRecord.old_path),
+              )
+              const oldReachable = computeReachableKeys(
+                oldRootFp,
+                chainAnalysis.reviewedEdgesByPath.get(stagedRecord.old_path) ?? [],
+              )
+              if (isReachable(oldReachable, beforeFp)) {
+                addQueuedEdge(filePath, [ABSENT_FINGERPRINT, afterFp])
+              }
+            }
+          }
+          if (indexMatchesWorktree && headPreviouslyVerified) emittedStagedCoversWorktree = true
+        }
+      }
+
+      if (emittedStagedCoversWorktree && filePriorFindings.length === 0) continue
+
+      const reachableAfterStaged = computeReachableKeys(rootFp, [
+        ...priorEdges,
+        ...(queuedEdgesByPath.get(filePath) ?? []),
+      ])
+      const priorFromLastRun = resolvePriorFileState(chain, repository, filePath)
+      const prior = hasUnreviewedPathHistory
+        ? resolveVerifiedPriorFileState(chain, filePath, reachableAfterStaged, rootBaseline)
+        : priorFromLastRun
+      const needsRootBaseline =
+        chainAnalysis.unreviewedWorktreePaths.has(filePath) ||
+        (hasOpenUnreviewedStaged && !stagedChange) ||
+        (hasUnreviewedPathHistory &&
+          !isReachable(
+            reachableAfterStaged,
+            inputFingerprint(priorFromLastRun.input, priorFromLastRun.metadata),
+          ))
       const before = prior.input.buffer
       const after = afterInput.buffer
       const beforeMetadata = prior.metadata
-      const afterMetadata = readWorkingTreeMetadata(repository, filePath)
       const excludedReason = prior.input.excluded_reason ?? afterInput.excluded_reason
-      const filePriorFindings = priorFindings.filter((finding) => finding.path === filePath)
+      const changedSinceLastRun =
+        (priorFromLastRun.input.excluded_reason ?? null) !== (afterInput.excluded_reason ?? null) ||
+        !(
+          (priorFromLastRun.input.buffer === null && after === null) ||
+          (priorFromLastRun.input.buffer !== null &&
+            after !== null &&
+            sha256(priorFromLastRun.input.buffer) === sha256(after))
+        ) ||
+        (priorFromLastRun.metadata?.git_mode ?? null) !== (afterMetadata?.git_mode ?? null) ||
+        (priorFromLastRun.metadata?.file_type ?? null) !== (afterMetadata?.file_type ?? null)
       const priorRanges = filePriorFindings
         .filter((f) => f.anchor_kind === 'line' && f.side === 'after')
+        .map((f) => ({ start: f.start_line, end: f.end_line }))
+      const priorBeforeRanges = filePriorFindings
+        .filter((f) => f.anchor_kind === 'line' && f.side === 'before')
         .map((f) => ({ start: f.start_line, end: f.end_line }))
       const priorCodes = filePriorFindings
         .filter((f) => f.anchor_kind === 'line')
         .map((f) => f.existing_code.replace(/\r\n/g, '\n').replace(/\r/g, '\n'))
+      const priorMetadataChanges = [
+        ...new Set(
+          filePriorFindings
+            .filter((f) => f.anchor_kind === 'file')
+            .flatMap((f) => f.metadata_changes ?? []),
+        ),
+      ]
       const sameContent =
         !excludedReason &&
         ((before === null && after === null) ||
@@ -786,28 +1236,36 @@ function collectSinceRun(repository, sinceRunPath) {
         (beforeMetadata?.git_mode ?? null) === (afterMetadata?.git_mode ?? null) &&
         (beforeMetadata?.file_type ?? null) === (afterMetadata?.file_type ?? null)
       if (sameContent && sameMeta) {
-        if (filePriorFindings.length === 0 || after === null) continue
+        if (filePriorFindings.length === 0) continue
+        const beforeCarrier = filePriorFindings.find((f) => f.prior_before_buffer !== undefined)
+        const recordBefore = beforeCarrier ? beforeCarrier.prior_before_buffer : before
+        const recordBeforeMeta = beforeCarrier
+          ? beforeCarrier.prior_before_metadata
+          : beforeMetadata
         records.push({
-          change_type: 'M',
+          change_type: after === null && afterInput.excluded_reason === null ? 'D' : 'M',
           old_path: null,
           path: filePath,
           sources: ['prior_finding'],
-          before,
+          before: recordBefore,
           after,
-          before_metadata: beforeMetadata,
+          before_metadata: recordBeforeMeta,
           after_metadata: afterMetadata,
           excluded_reason: null,
-          observed_size_bytes: after.length,
+          observed_size_bytes: (after ?? recordBefore)?.length ?? 0,
           patch: Buffer.alloc(0),
           ranges: { before: [], after: [] },
           prior_finding_ranges: priorRanges,
+          prior_finding_before_ranges: priorBeforeRanges,
           prior_finding_codes: priorCodes,
-          metadata_changes: [],
+          metadata_changes: priorMetadataChanges,
         })
         continue
       }
+      const beforeExists = before !== null || prior.input.excluded_reason !== null
+      const afterExists = after !== null || afterInput.excluded_reason !== null
       const changeType =
-        before === null ? 'A' : after === null ? 'D' : !sameMeta && beforeMetadata?.file_type !== afterMetadata?.file_type ? 'T' : 'M'
+        !beforeExists ? 'A' : !afterExists ? 'D' : !sameMeta && beforeMetadata?.file_type !== afterMetadata?.file_type ? 'T' : 'M'
       let patch = Buffer.alloc(0)
       let ranges = { before: [], after: [] }
       if (!excludedReason && isText(before) && isText(after)) {
@@ -828,7 +1286,7 @@ function collectSinceRun(repository, sinceRunPath) {
           ranges = parseChangedRanges(patch)
         }
       }
-      const metadataChanges =
+      const computedMetadataChanges =
         changeType === 'A' && afterMetadata?.git_mode
           ? [`new file mode ${afterMetadata.git_mode}`]
           : changeType === 'D' && beforeMetadata?.git_mode
@@ -836,11 +1294,15 @@ function collectSinceRun(repository, sinceRunPath) {
             : !sameMeta
               ? [beforeMetadata?.git_mode && `old mode ${beforeMetadata.git_mode}`, afterMetadata?.git_mode && `new mode ${afterMetadata.git_mode}`].filter(Boolean)
               : []
-      records.push({
+      const metadataChanges =
+        sameMeta && priorMetadataChanges.length > 0
+          ? [...new Set([...computedMetadataChanges, ...priorMetadataChanges])]
+          : computedMetadataChanges
+      const worktreeRecord = {
         change_type: changeType,
         old_path: null,
         path: filePath,
-        sources: ['since_run'],
+        sources: [needsRootBaseline && !changedSinceLastRun ? 'prior_unreviewed' : 'since_run'],
         before,
         after,
         before_metadata: beforeMetadata,
@@ -850,31 +1312,65 @@ function collectSinceRun(repository, sinceRunPath) {
         patch,
         ranges,
         prior_finding_ranges: priorRanges,
+        prior_finding_before_ranges: priorBeforeRanges,
         prior_finding_codes: priorCodes,
         metadata_changes: metadataChanges,
-      })
+      }
+      records.push(worktreeRecord)
+      emittedPathRecords.add(filePath)
+      if (isReviewableRecord(worktreeRecord)) {
+        addQueuedEdge(filePath, recordEdge(worktreeRecord))
+      }
     }
   } finally {
     rmSync(diffScratch, { recursive: true, force: true })
   }
+  let allPriorLayersVerified = true
+  for (const [filePath, { rootFp, headFp, indexFp, worktreeFp }] of liveFingerprintsByPath) {
+    const priorEdges = chainAnalysis.reviewedEdgesByPath.get(filePath) ?? []
+    const priorOnlyReachable = computeReachableKeys(rootFp, priorEdges)
+    if (
+      !isReachable(priorOnlyReachable, headFp) ||
+      !isReachable(priorOnlyReachable, indexFp) ||
+      !isReachable(priorOnlyReachable, worktreeFp)
+    ) {
+      allPriorLayersVerified = false
+    }
+    if (chainAnalysis.pathsWithUnreviewedHistory.has(filePath)) {
+      const finalReachable = computeReachableKeys(rootFp, [
+        ...priorEdges,
+        ...(queuedEdgesByPath.get(filePath) ?? []),
+      ])
+      const headCovered = isReachable(finalReachable, headFp)
+      const indexCovered = isReachable(finalReachable, indexFp)
+      const worktreeCovered =
+        isReachable(finalReachable, worktreeFp) || emittedPathRecords.has(filePath)
+      if (!headCovered || !indexCovered || !worktreeCovered) {
+        chainApprovalBlockers.add('unverified_historical_coverage')
+      }
+    }
+  }
+  const finalBlockers = [...chainApprovalBlockers]
   return {
     repository,
     target: {
       mode: 'since_run',
+      review_round: chain.length + 1,
       since_run_id: priorRun.manifest.run_id,
       prior_run_dir: priorRun.runDirectory,
       head_commit: currentHead,
       scope_digest: sinceRunWorkspaceDigest(repository, currentHead),
-      prior_findings: priorFindings.map((f) => ({
-        id: f.id,
-        severity: f.severity,
-        title: f.title,
-        path: f.path,
-        anchor_kind: f.anchor_kind,
-        ...(f.anchor_kind === 'line'
-          ? { side: f.side, start_line: f.start_line, end_line: f.end_line }
-          : { metadata_changes: f.metadata_changes }),
-      })),
+      prior_reviewed_complete: chainAnalysis.totalReviewedItems > 0 && allPriorLayersVerified,
+      chain_approvable: finalBlockers.length === 0,
+      chain_approval_blockers: finalBlockers,
+      prior_findings: priorFindings.map(
+        ({
+          existing_code: _existingCode,
+          prior_before_buffer: _priorBeforeBuffer,
+          prior_before_metadata: _priorBeforeMetadata,
+          ...publicFinding
+        }) => publicFinding,
+      ),
     },
     records,
   }
@@ -889,7 +1385,19 @@ function sinceRunWorkspaceDigest(repository, currentHead) {
       files: paths.map((p) => {
         const input = readWorkingTreeInput(repository, p)
         const meta = readWorkingTreeMetadata(repository, p)
-        return [p, input.excluded_reason, input.observed_size_bytes, input.buffer ? sha256(input.buffer) : null, meta]
+        const idxInput = readIndexBlobInput(repository, p)
+        const idxMeta = readIndexMetadata(repository, p)
+        return [
+          p,
+          input.excluded_reason,
+          input.observed_size_bytes,
+          input.buffer ? sha256(input.buffer) : null,
+          meta,
+          idxInput.excluded_reason,
+          idxInput.observed_size_bytes,
+          idxInput.buffer ? sha256(idxInput.buffer) : null,
+          idxMeta,
+        ]
       }),
     }),
   )
@@ -956,6 +1464,9 @@ function queueItem(item) {
   if (item.prior_finding_ranges?.length > 0) {
     compact.prior_finding_ranges = item.prior_finding_ranges
   }
+  if (item.prior_finding_before_ranges?.length > 0) {
+    compact.prior_finding_before_ranges = item.prior_finding_before_ranges
+  }
   if (item.metadata_changes.length > 0) compact.metadata_changes = item.metadata_changes
   return compact
 }
@@ -991,7 +1502,10 @@ function createRun(collection, runRoot) {
       }),
     )
     const reviewBuffer = record.after ?? record.before
-    const reviewable = !record.excluded_reason && reviewBuffer !== null && isText(reviewBuffer)
+    const reviewable =
+      !record.excluded_reason &&
+      ((reviewBuffer !== null && isText(reviewBuffer)) ||
+        (reviewBuffer === null && record.metadata_changes.length > 0))
     return {
       serialized: {
         id,
@@ -1010,6 +1524,9 @@ function createRun(collection, runRoot) {
         changed_ranges: record.ranges,
         ...(record.prior_finding_ranges?.length
           ? { prior_finding_ranges: record.prior_finding_ranges }
+          : {}),
+        ...(record.prior_finding_before_ranges?.length
+          ? { prior_finding_before_ranges: record.prior_finding_before_ranges }
           : {}),
         ...(record.prior_finding_codes?.length
           ? { prior_finding_codes: record.prior_finding_codes }
@@ -1078,6 +1595,8 @@ function createRun(collection, runRoot) {
     })),
     validated_findings: null,
     finding_challenges: null,
+    verification: null,
+    awaiting_verification: false,
     conclusion: null,
   }
   state.coverage = coverageFor(state, manifest.items)
@@ -1128,8 +1647,8 @@ function loadRun(runDirectory) {
   const manifest = JSON.parse(manifestBytes.toString('utf8'))
   const state = readJson(statePath, 'review state')
   if (
-    manifest.schema_version !== SCHEMA_VERSION ||
-    state.schema_version !== SCHEMA_VERSION ||
+    !SUPPORTED_RUN_SCHEMA_VERSIONS.has(manifest.schema_version) ||
+    state.schema_version !== manifest.schema_version ||
     manifest.run_id !== state.run_id ||
     state.manifest_digest !== sha256(manifestBytes)
   ) {
@@ -1235,9 +1754,11 @@ function inputDrift(manifest) {
     }
   }
   if (manifest.target.mode === 'range') return null
+  const layeredMode =
+    manifest.target.mode === 'workspace' || manifest.target.mode === 'since_run'
   for (const item of manifest.items) {
     const source = item.sources[0]
-    if (manifest.target.mode === 'workspace' && source === 'staged') {
+    if (layeredMode && source === 'staged') {
       const drift = snapshotDrift(
         item,
         'after',
@@ -1247,7 +1768,7 @@ function inputDrift(manifest) {
       if (drift) return drift
       continue
     }
-    if (manifest.target.mode === 'workspace' && source === 'unstaged') {
+    if (layeredMode && source === 'unstaged') {
       const beforePath = item.old_path ?? item.path
       const beforeDrift = snapshotDrift(
         item,
@@ -1276,6 +1797,12 @@ function saveState(run, state) {
 }
 
 function assertMutableRun(run) {
+  if (run.manifest.schema_version !== SCHEMA_VERSION) {
+    throw new ReviewRuntimeError(
+      'READ_ONLY_LEGACY_RUN',
+      `历史 schema_version ${run.manifest.schema_version} 运行仅供只读复核，不能修改`,
+    )
+  }
   if (['COMPLETE', 'PARTIAL', 'INVALIDATED'].includes(run.state.status)) {
     throw new ReviewRuntimeError('TERMINAL_RUN', `Review run 已进入终态：${run.state.status}`)
   }
@@ -1284,6 +1811,36 @@ function assertMutableRun(run) {
     run.state.status = 'INVALIDATED'
     run.state.invalidation_reason = drift
     saveState(run, run.state)
+    throw new ReviewRuntimeError('INPUT_INVALIDATED', `Review 输入已失效：${drift}`)
+  }
+}
+
+function assertFinalizeOrVerifyRun(run) {
+  if (run.manifest.schema_version !== SCHEMA_VERSION) {
+    throw new ReviewRuntimeError(
+      'READ_ONLY_LEGACY_RUN',
+      `历史 schema_version ${run.manifest.schema_version} 运行仅供只读复核，不能修改`,
+    )
+  }
+  if (run.state.status === 'INVALIDATED') {
+    throw new ReviewRuntimeError('TERMINAL_RUN', 'Review run 已进入终态：INVALIDATED')
+  }
+  const isFinalized = ['COMPLETE', 'PARTIAL'].includes(run.state.status)
+  if (isFinalized) {
+    const canSupplyVerification = Boolean(
+      run.state.conclusion === 'COMMENT' && run.state.awaiting_verification === true,
+    )
+    if (!canSupplyVerification) {
+      throw new ReviewRuntimeError('TERMINAL_RUN', `Review run 已进入终态：${run.state.status}`)
+    }
+  }
+  const drift = inputDrift(run.manifest)
+  if (drift) {
+    if (!isFinalized) {
+      run.state.status = 'INVALIDATED'
+      run.state.invalidation_reason = drift
+      saveState(run, run.state)
+    }
     throw new ReviewRuntimeError('INPUT_INVALIDATED', `Review 输入已失效：${drift}`)
   }
 }
@@ -1409,6 +1966,8 @@ function validateAgainstSchema(value, schema, location = '$', rootSchema = schem
     if (schema.minimum !== undefined && value < schema.minimum) {
       errors.push(`${location} 不能小于 ${schema.minimum}`)
     }
+  } else if (schema.type === 'boolean') {
+    if (typeof value !== 'boolean') return [...errors, `${location} 必须是 boolean`]
   }
   return errors
 }
@@ -1439,6 +1998,34 @@ function intervalsOverlap(start, end, range) {
 }
 
 function normalizeFinding(run, finding, index) {
+  if (typeof finding.blocking === 'boolean') {
+    assertBlockingMatchesSeverity(finding.severity, finding.blocking, `Finding ${index + 1}`)
+  }
+  if (finding.prior_finding_id !== undefined) {
+    if (run.manifest.target.mode !== 'since_run') {
+      throw new ReviewRuntimeError(
+        'UNEXPECTED_PRIOR_FINDING_ID',
+        '仅 --since-run 增量复核允许指定 prior_finding_id',
+      )
+    }
+    const priorById = new Map((run.manifest.target.prior_findings ?? []).map((f) => [f.id, f]))
+    const prior = priorById.get(finding.prior_finding_id)
+    if (!prior) {
+      throw new ReviewRuntimeError(
+        'UNKNOWN_PRIOR_FINDING_ID',
+        `Finding ${index + 1} 的 prior_finding_id 不属于上一轮发现：${finding.prior_finding_id}`,
+      )
+    }
+    if (
+      isBlockingFinding(prior) &&
+      (finding.blocking === false || finding.severity === 'P3')
+    ) {
+      throw new ReviewRuntimeError(
+        'PRIOR_BLOCKING_OBLIGATION_PRESERVED',
+        `Finding ${index + 1} 关联未解决的历史阻断发现 ${prior.id}，不能降为非阻断或 P3`,
+      )
+    }
+  }
   const findingPath = normalizeRelativePath(run.manifest.repository, finding.path, false)
   const item = run.manifest.items.find((candidate) => candidate.id === finding.item_id)
   if (!item) {
@@ -1494,12 +2081,14 @@ function normalizeFinding(run, finding, index) {
     const inRepairDelta = item.changed_ranges[finding.side].some((range) =>
       intervalsOverlap(finding.start_line, finding.end_line, range),
     )
+    const applicablePriorRanges =
+      finding.side === 'after'
+        ? item.prior_finding_ranges ?? []
+        : item.prior_finding_before_ranges ?? []
     const inPriorFinding =
-      finding.side === 'after' &&
-      ((item.prior_finding_ranges ?? []).some((range) =>
+      applicablePriorRanges.some((range) =>
         intervalsOverlap(finding.start_line, finding.end_line, range),
-      ) ||
-        (item.prior_finding_codes ?? []).includes(normalizedExistingCode))
+      ) || (item.prior_finding_codes ?? []).includes(normalizedExistingCode)
     if (!inRepairDelta && !inPriorFinding && !HIGH_RISK_SEVERITIES.has(finding.severity)) {
       throw new ReviewRuntimeError(
         'FINDING_OUTSIDE_REPAIR_DELTA',
@@ -1517,6 +2106,63 @@ function normalizeFinding(run, finding, index) {
     id: sha256(stableJson(normalized)),
     ...normalized,
   }
+}
+
+function validatePriorVerifications(run, rawVerifications, findings) {
+  if (run.manifest.target.mode !== 'since_run') {
+    if ((rawVerifications?.length ?? 0) > 0) {
+      throw new ReviewRuntimeError(
+        'UNEXPECTED_PRIOR_VERIFICATIONS',
+        '仅 --since-run 增量复核允许提交 prior_finding_verifications',
+      )
+    }
+    return []
+  }
+  const priorFindings = run.manifest.target.prior_findings ?? []
+  const priorById = new Map(priorFindings.map((f) => [f.id, f]))
+  const verifications = rawVerifications ?? []
+  const seenIds = new Set()
+  for (const entry of verifications) {
+    if (!priorById.has(entry.prior_finding_id)) {
+      throw new ReviewRuntimeError(
+        'UNKNOWN_PRIOR_FINDING_ID',
+        `核销记录指向未知上一轮 Finding：${entry.prior_finding_id}`,
+      )
+    }
+    if (seenIds.has(entry.prior_finding_id)) {
+      throw new ReviewRuntimeError(
+        'DUPLICATE_PRIOR_VERIFICATION',
+        `存在重复的上一轮 Finding 核销记录：${entry.prior_finding_id}`,
+      )
+    }
+    seenIds.add(entry.prior_finding_id)
+  }
+  const missingBlockingIds = priorFindings
+    .filter((f) => isBlockingFinding(f) && !seenIds.has(f.id))
+    .map((f) => f.id)
+  if (missingBlockingIds.length > 0) {
+    throw new ReviewRuntimeError(
+      'INCOMPLETE_PRIOR_VERIFICATIONS',
+      '增量复核必须逐条核销上一轮全部阻断发现',
+      { missing_prior_finding_ids: missingBlockingIds },
+    )
+  }
+  const linkedPriorIds = new Set(findings.map((f) => f.prior_finding_id).filter(Boolean))
+  for (const entry of verifications) {
+    if (entry.status === 'still_open' && !linkedPriorIds.has(entry.prior_finding_id)) {
+      throw new ReviewRuntimeError(
+        'STILL_OPEN_WITHOUT_FINDING',
+        `上一轮 Finding ${entry.prior_finding_id} 标记为 still_open，但未关联任何候选 Finding`,
+      )
+    }
+    if (entry.status !== 'still_open' && linkedPriorIds.has(entry.prior_finding_id)) {
+      throw new ReviewRuntimeError(
+        'CONFLICTING_PRIOR_VERIFICATION',
+        `上一轮 Finding ${entry.prior_finding_id} 标记为 ${entry.status}，不能同时作为未闭合候选 Finding 关联`,
+      )
+    }
+  }
+  return verifications
 }
 
 export function validateFindings(options) {
@@ -1539,11 +2185,19 @@ export function validateFindings(options) {
       }
       ids.add(finding.id)
     }
+    const priorVerifications = validatePriorVerifications(
+      run,
+      document.prior_finding_verifications,
+      findings,
+    )
     const output = {
       schema_version: SCHEMA_VERSION,
       input_digest: run.manifest.input_digest,
       disposition_digest: dispositionDigest(run.state, run.manifest.items),
       findings,
+      ...(run.manifest.target.mode === 'since_run'
+        ? { prior_finding_verifications: priorVerifications }
+        : {}),
     }
     const outputPath = path.join(run.runDirectory, 'validated-findings.json')
     atomicWriteJson(outputPath, output)
@@ -1551,6 +2205,9 @@ export function validateFindings(options) {
       path: outputPath,
       sha256: sha256(readFileSync(outputPath)),
       count: findings.length,
+      ...(run.manifest.target.mode === 'since_run'
+        ? { prior_verification_count: priorVerifications.length }
+        : {}),
       disposition_digest: output.disposition_digest,
     }
     run.state.finding_challenges = null
@@ -1567,7 +2224,7 @@ export function validateFindings(options) {
   })
 }
 
-function loadValidatedFindings(run) {
+function loadValidatedFindingsDocument(run) {
   const record = run.state.validated_findings
   if (!record) {
     throw new ReviewRuntimeError('FINDINGS_NOT_VALIDATED', '请先使用 validate 校验 Candidate findings')
@@ -1587,9 +2244,51 @@ function loadValidatedFindings(run) {
   ) {
     throw new ReviewRuntimeError('FINDINGS_DISPOSITION_MISMATCH', 'Validated findings 不属于当前 disposition 状态')
   }
-  return document.findings
+  return document
 }
 
+function loadValidatedFindings(run) {
+  return loadValidatedFindingsDocument(run).findings
+}
+
+function itemMetadataChanged(item) {
+  return (
+    (item.before?.git_mode ?? null) !== (item.after?.git_mode ?? null) ||
+    (item.before?.file_type ?? null) !== (item.after?.file_type ?? null)
+  )
+}
+
+function didRepairTouchPriorFinding(run, finding, prior, currentItem) {
+  const currentInSinceRun = Boolean(currentItem?.sources.includes('since_run'))
+  const currentAnchorChanged =
+    currentInSinceRun &&
+    (finding.anchor_kind === 'line'
+      ? currentItem.changed_ranges[finding.side].some((range) =>
+          intervalsOverlap(finding.start_line, finding.end_line, range),
+        )
+      : itemMetadataChanged(currentItem))
+  const priorPathItem = run.manifest.items.find(
+    (item) => item.path === prior?.path && item.sources.includes('since_run'),
+  )
+  let priorAnchorChanged = false
+  if (prior && priorPathItem) {
+    if (prior.anchor_kind === 'line') {
+      priorAnchorChanged =
+        prior.side === 'after'
+          ? priorPathItem.change_type === 'D' ||
+            priorPathItem.changed_ranges.before.some((range) =>
+              intervalsOverlap(prior.start_line, prior.end_line, range),
+            )
+          : priorPathItem.change_type === 'A' ||
+            priorPathItem.changed_ranges.after.some((range) =>
+              intervalsOverlap(prior.start_line, prior.end_line, range),
+            )
+    } else {
+      priorAnchorChanged = itemMetadataChanged(priorPathItem)
+    }
+  }
+  return Boolean(currentAnchorChanged || priorAnchorChanged)
+}
 function summarizeChallenges(challenges) {
   return {
     confirmed: challenges.filter((challenge) => challenge.verdict === 'confirmed').length,
@@ -1643,15 +2342,43 @@ export function challengeFindings(options) {
       })
     }
 
+    const priorById = new Map(
+      (run.manifest.target.prior_findings ?? []).map((prior) => [prior.id, prior]),
+    )
+    const itemById = new Map(run.manifest.items.map((item) => [item.id, item]))
     const challenges = findings.map((finding) => challengeById.get(finding.id))
     const confirmedFindings = challenges
       .filter((challenge) => challenge.verdict === 'confirmed')
       .map((challenge) => {
+        assertBlockingMatchesSeverity(
+          challenge.final_severity,
+          challenge.blocking,
+          `Challenge (${challenge.finding_id})`,
+        )
         const finding = findingById.get(challenge.finding_id)
+        let consecutiveRounds = 1
+        if (finding.prior_finding_id) {
+          const prior = priorById.get(finding.prior_finding_id)
+          if (prior && isBlockingFinding(prior) && challenge.blocking !== true) {
+            throw new ReviewRuntimeError(
+              'PRIOR_BLOCKING_OBLIGATION_PRESERVED',
+              `Challenge (${challenge.finding_id}) 关联未解决的历史阻断发现 ${prior.id}，必须保留阻断义务 (blocking: true)`,
+            )
+          }
+          const currentItem = itemById.get(finding.item_id)
+          const repairAttempted = didRepairTouchPriorFinding(run, finding, prior, currentItem)
+          consecutiveRounds = (prior?.consecutive_rounds ?? 1) + (repairAttempted ? 1 : 0)
+        }
         return {
           ...finding,
           candidate_severity: finding.severity,
+          ...(typeof finding.blocking === 'boolean'
+            ? { candidate_blocking: finding.blocking }
+            : {}),
           severity: challenge.final_severity,
+          blocking: challenge.blocking,
+          consecutive_rounds: consecutiveRounds,
+          design_reassessment_required: consecutiveRounds >= 3,
           challenge,
         }
       })
@@ -1697,6 +2424,10 @@ export function challengeFindings(options) {
       confirmed_findings_path: confirmedFindingsPath,
       candidate_finding_count: findings.length,
       confirmed_finding_count: counts.confirmed,
+      blocking_finding_count: confirmedFindings.filter(isBlockingFinding).length,
+      design_reassessment_count: confirmedFindings.filter(
+        (f) => f.design_reassessment_required === true,
+      ).length,
       refuted_finding_count: counts.refuted,
       insufficient_evidence_count: counts.insufficient_evidence,
       scope_expansion_count: counts.scope_expanded,
@@ -1758,12 +2489,35 @@ function loadFindingChallenges(run, findings) {
   ) {
     throw new ReviewRuntimeError('CONFIRMED_FINDINGS_INPUT_MISMATCH', 'Confirmed findings 的输入绑定不匹配')
   }
-  const expectedConfirmedIds = challengeDocument.challenges
-    .filter((challenge) => challenge.verdict === 'confirmed')
-    .map((challenge) => challenge.finding_id)
-    .sort()
+  const confirmedChallengeById = new Map(
+    challengeDocument.challenges
+      .filter((challenge) => challenge.verdict === 'confirmed')
+      .map((challenge) => {
+        assertBlockingMatchesSeverity(
+          challenge.final_severity,
+          challenge.blocking,
+          `Challenge (${challenge.finding_id})`,
+        )
+        return [challenge.finding_id, challenge]
+      }),
+  )
+  const candidateById = new Map(findings.map((finding) => [finding.id, finding]))
+  const expectedConfirmedIds = [...confirmedChallengeById.keys()].sort()
   const actualConfirmedIds = confirmedDocument.findings.map((finding) => finding.id).sort()
-  if (stableJson(expectedConfirmedIds) !== stableJson(actualConfirmedIds)) {
+  const projectionMatches =
+    stableJson(expectedConfirmedIds) === stableJson(actualConfirmedIds) &&
+    confirmedDocument.findings.every((finding) => {
+      const challenge = confirmedChallengeById.get(finding.id)
+      const candidate = candidateById.get(finding.id)
+      return (
+        challenge &&
+        candidate &&
+        finding.severity === challenge.final_severity &&
+        finding.blocking === challenge.blocking &&
+        (finding.prior_finding_id ?? null) === (candidate.prior_finding_id ?? null)
+      )
+    })
+  if (!projectionMatches) {
     throw new ReviewRuntimeError('CONFIRMED_FINDINGS_PROJECTION_FAILED', 'Confirmed findings 不是 Challenge 的有效投影')
   }
   const counts = summarizeChallenges(challengeDocument.challenges)
@@ -1783,19 +2537,125 @@ function loadFindingChallenges(run, findings) {
   }
 }
 
+function writeVerificationToRun(run, inputPath) {
+  const document = readJson(path.resolve(inputPath), 'verification evidence')
+  const shapeErrors = validateAgainstSchema(
+    document,
+    VERIFICATION_SCHEMA,
+    '$',
+    VERIFICATION_SCHEMA,
+  )
+  if (shapeErrors.length > 0) {
+    throw new ReviewRuntimeError('VERIFICATION_SCHEMA_FAILED', 'Verification 证据不符合 Schema', {
+      errors: shapeErrors,
+    })
+  }
+  if (document.input_digest !== run.manifest.input_digest) {
+    throw new ReviewRuntimeError(
+      'VERIFICATION_INPUT_MISMATCH',
+      '验证证据的 input_digest 与当前冻结受审版本不一致',
+      { expected: run.manifest.input_digest, actual: document.input_digest },
+    )
+  }
+  const checks = document.checks ?? []
+  if (document.status === 'passed') {
+    const validPassed =
+      checks.length > 0 &&
+      checks.every((c) => c.status === 'passed' || c.status === 'not_applicable') &&
+      checks.some((c) => c.status === 'passed')
+    if (!validPassed) {
+      throw new ReviewRuntimeError(
+        'INVALID_VERIFICATION_STATUS',
+        'status=passed 需要至少一项 passed 检查且不能包含 failed 或 pending 检查',
+      )
+    }
+  } else if (document.status === 'not_applicable') {
+    if (!document.reason?.trim() || !checks.every((c) => c.status === 'not_applicable')) {
+      throw new ReviewRuntimeError(
+        'INVALID_VERIFICATION_STATUS',
+        'status=not_applicable 需要非空 reason 且不能包含未通过检查',
+      )
+    }
+  } else if (
+    document.status === 'failed' &&
+    !checks.some((c) => c.status === 'failed') &&
+    !document.reason?.trim()
+  ) {
+    throw new ReviewRuntimeError(
+      'INVALID_VERIFICATION_STATUS',
+      'status=failed 需要至少一项 failed 检查或非空 reason',
+    )
+  }
+  const verificationPath = path.join(run.runDirectory, 'verification.json')
+  atomicWriteJson(verificationPath, { schema_version: VERIFICATION_SCHEMA_VERSION, ...document })
+  const ready = document.status === 'passed' || document.status === 'not_applicable'
+  run.state.verification = {
+    path: verificationPath,
+    sha256: sha256(readFileSync(verificationPath)),
+    status: document.status,
+    ready,
+  }
+  return run.state.verification
+}
+
+function loadVerification(run) {
+  const record = run.state.verification
+  if (!record) return { status: 'missing', ready: false, path: null }
+  const bytes = readFileSync(record.path)
+  if (sha256(bytes) !== record.sha256) {
+    throw new ReviewRuntimeError('VERIFICATION_INTEGRITY_FAILED', 'Verification 产物摘要不匹配')
+  }
+  const document = JSON.parse(bytes.toString('utf8'))
+  const ready = document.status === 'passed' || document.status === 'not_applicable'
+  if (
+    document.input_digest !== run.manifest.input_digest ||
+    document.status !== record.status ||
+    record.ready !== ready
+  ) {
+    throw new ReviewRuntimeError('VERIFICATION_INPUT_MISMATCH', 'Verification 产物输入绑定不匹配')
+  }
+  return { status: document.status, ready, path: record.path }
+}
+
+export function recordVerification(options) {
+  return withRunLock(options.run, (runDirectory) => {
+    const run = loadRun(runDirectory)
+    assertFinalizeOrVerifyRun(run)
+    assertSnapshotIntegrity(run)
+    const verification = writeVerificationToRun(run, options.input)
+    saveState(run, run.state)
+    return {
+      status: run.state.status,
+      input_digest: run.manifest.input_digest,
+      verification_path: verification.path,
+      verification_status: verification.status,
+      verification_ready: verification.ready,
+      awaiting_verification: Boolean(run.state.awaiting_verification),
+    }
+  })
+}
+
 export function finalizeReview(options) {
   return withRunLock(options.run, (runDirectory) => {
     const run = loadRun(runDirectory)
-    assertMutableRun(run)
+    assertFinalizeOrVerifyRun(run)
     assertSnapshotIntegrity(run)
     const conclusion = options.conclusion
     if (!['APPROVE', 'REQUEST_CHANGES', 'COMMENT'].includes(conclusion)) {
       throw new ReviewRuntimeError('INVALID_CONCLUSION', '--conclusion 必须是 APPROVE、REQUEST_CHANGES 或 COMMENT')
     }
-    const candidateFindings = loadValidatedFindings(run)
+    if (options.verification) {
+      writeVerificationToRun(run, options.verification)
+    }
+    const verification = loadVerification(run)
+    const validatedDocument = loadValidatedFindingsDocument(run)
+    const candidateFindings = validatedDocument.findings
     const challengeResult = loadFindingChallenges(run, candidateFindings)
     const findings = challengeResult.confirmedFindings
-    const blockingFindings = findings.filter((finding) => BLOCKING_SEVERITIES.has(finding.severity))
+    const blockingFindings = findings.filter((finding) => isBlockingFinding(finding))
+    const designReassessmentFindings = findings.filter(
+      (finding) => finding.design_reassessment_required === true,
+    )
     const candidateById = new Map(candidateFindings.map((finding) => [finding.id, finding]))
     const unresolvedHighRisk = challengeResult.challenges.filter(
       (challenge) =>
@@ -1805,12 +2665,52 @@ export function finalizeReview(options) {
     const scopeExpansions = challengeResult.challenges.filter(
       (challenge) => challenge.scope_status === 'expanded',
     )
+    let unverifiedPriorBlockingCount = 0
+    const chainApprovalBlockers = [...(run.manifest.target.chain_approval_blockers ?? [])]
+    if (run.manifest.target.mode === 'since_run') {
+      const requiredBlockingIds = (run.manifest.target.prior_findings ?? [])
+        .filter((prior) => isBlockingFinding(prior))
+        .map((prior) => prior.id)
+      const verificationById = new Map(
+        (validatedDocument.prior_finding_verifications ?? []).map((v) => [v.prior_finding_id, v]),
+      )
+      const confirmedBlockingReopenedIds = new Set(
+        findings
+          .filter((finding) => isBlockingFinding(finding))
+          .map((finding) => finding.prior_finding_id)
+          .filter(Boolean),
+      )
+      for (const priorId of requiredBlockingIds) {
+        const verificationEntry = verificationById.get(priorId)
+        const verified =
+          verificationEntry?.status === 'resolved' ||
+          (verificationEntry?.status === 'still_open' && confirmedBlockingReopenedIds.has(priorId))
+        if (!verified) unverifiedPriorBlockingCount += 1
+      }
+      if (unverifiedPriorBlockingCount > 0) {
+        chainApprovalBlockers.push('unverified_prior_blocking_findings')
+      }
+    }
     const coverage = coverageFor(run.state, run.manifest.items)
+    const effectiveCoverageComplete =
+      coverage.complete ||
+      (run.manifest.target.mode === 'since_run' &&
+        run.manifest.items.length === 0 &&
+        run.manifest.target.prior_reviewed_complete === true)
     const reviewComplete =
-      coverage.complete && unresolvedHighRisk.length === 0 && scopeExpansions.length === 0
+      effectiveCoverageComplete &&
+      unresolvedHighRisk.length === 0 &&
+      scopeExpansions.length === 0 &&
+      unverifiedPriorBlockingCount === 0
+    const chainApprovable =
+      run.manifest.target.mode !== 'since_run' || chainApprovalBlockers.length === 0
+    const awaitingVerification =
+      blockingFindings.length === 0 && reviewComplete && chainApprovable && !verification.ready
     const allowedConclusions = ['COMMENT']
     if (blockingFindings.length > 0) allowedConclusions.unshift('REQUEST_CHANGES')
-    if (blockingFindings.length === 0 && reviewComplete) allowedConclusions.unshift('APPROVE')
+    if (blockingFindings.length === 0 && reviewComplete && chainApprovable && verification.ready) {
+      allowedConclusions.unshift('APPROVE')
+    }
     if (!allowedConclusions.includes(conclusion)) {
       throw new ReviewRuntimeError('CONCLUSION_BLOCKED', `结论 ${conclusion} 未通过确定性门禁`, {
         allowed_conclusions: allowedConclusions,
@@ -1818,19 +2718,40 @@ export function finalizeReview(options) {
         blocking_finding_count: blockingFindings.length,
         unresolved_high_risk_count: unresolvedHighRisk.length,
         scope_expansion_count: scopeExpansions.length,
+        unverified_prior_blocking_count: unverifiedPriorBlockingCount,
+        chain_approval_blockers: chainApprovalBlockers,
+        verification_status: verification.status,
+        verification_ready: verification.ready,
       })
     }
+    const nextAwaitingVerification = conclusion === 'COMMENT' && awaitingVerification
     const result = {
       schema_version: SCHEMA_VERSION,
       run_id: run.manifest.run_id,
       input_digest: run.manifest.input_digest,
-      status: reviewComplete ? 'COMPLETE' : 'PARTIAL',
+      status:
+        reviewComplete && (blockingFindings.length > 0 || (chainApprovable && verification.ready))
+          ? 'COMPLETE'
+          : 'PARTIAL',
       conclusion,
       allowed_conclusions: allowedConclusions,
       coverage,
+      verification_status: verification.status,
+      verification_ready: verification.ready,
+      verification_path: verification.path,
+      awaiting_verification: nextAwaitingVerification,
       candidate_finding_count: candidateFindings.length,
       finding_count: findings.length,
       blocking_finding_count: blockingFindings.length,
+      design_reassessment_count: designReassessmentFindings.length,
+      unverified_prior_blocking_count: unverifiedPriorBlockingCount,
+      ...(run.manifest.target.mode === 'since_run'
+        ? {
+            review_round: run.manifest.target.review_round,
+            chain_approvable: chainApprovable,
+            chain_approval_blockers: chainApprovalBlockers,
+          }
+        : {}),
       confirmed_finding_count: challengeResult.counts.confirmed,
       refuted_finding_count: challengeResult.counts.refuted,
       insufficient_evidence_count: challengeResult.counts.insufficient_evidence,
@@ -1845,6 +2766,7 @@ export function finalizeReview(options) {
     atomicWriteJson(resultPath, result)
     run.state.status = result.status
     run.state.conclusion = conclusion
+    run.state.awaiting_verification = nextAwaitingVerification
     run.state.result_path = resultPath
     saveState(run, run.state)
     return { ...result, result_path: resultPath }
@@ -1855,7 +2777,11 @@ export function reviewStatus(options) {
   return withRunLock(options.run, (runDirectory) => {
     const run = loadRun(runDirectory)
     const drift = inputDrift(run.manifest)
-    if (drift && !['COMPLETE', 'PARTIAL', 'INVALIDATED'].includes(run.state.status)) {
+    if (
+      drift &&
+      run.manifest.schema_version === SCHEMA_VERSION &&
+      !['COMPLETE', 'PARTIAL', 'INVALIDATED'].includes(run.state.status)
+    ) {
       run.state.status = 'INVALIDATED'
       run.state.invalidation_reason = drift
       saveState(run, run.state)
@@ -1867,6 +2793,8 @@ export function reviewStatus(options) {
       coverage: coverageFor(run.state, run.manifest.items),
       validated_findings: run.state.validated_findings,
       finding_challenges: run.state.finding_challenges,
+      verification: run.state.verification ?? null,
+      awaiting_verification: Boolean(run.state.awaiting_verification),
       conclusion: run.state.conclusion,
       invalidation_reason: run.state.invalidation_reason ?? null,
       fresh: drift === null && run.state.status !== 'INVALIDATED',
@@ -1902,7 +2830,8 @@ function help() {
   review.mjs mark --run PATH (--item ID | --path PATH [--source SOURCE]) --status reviewed|skipped|failed [--reason TEXT]
   review.mjs validate --run PATH --input PATH
   review.mjs challenge --run PATH --input PATH
-  review.mjs finalize --run PATH --conclusion APPROVE|REQUEST_CHANGES|COMMENT
+  review.mjs verify --run PATH --input PATH
+  review.mjs finalize --run PATH [--verification PATH] --conclusion APPROVE|REQUEST_CHANGES|COMMENT
   review.mjs status --run PATH`
 }
 
@@ -1934,6 +2863,10 @@ async function main(argv) {
     requireOption(options, 'run', command)
     requireOption(options, 'input', command)
     result = challengeFindings(options)
+  } else if (command === 'verify') {
+    requireOption(options, 'run', command)
+    requireOption(options, 'input', command)
+    result = recordVerification(options)
   } else if (command === 'finalize') {
     requireOption(options, 'run', command)
     requireOption(options, 'conclusion', command)

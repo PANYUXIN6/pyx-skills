@@ -33,7 +33,7 @@ class SuiteValidationTests(unittest.TestCase):
             "testing-guidelines": 2,
             "tdd": 2,
             "repo-map-first": 2,
-            "code-review": 8,
+            "code-review": 11,
         }
         for skill_name, count in expected.items():
             runner.configure_suite(SUITES_ROOT / skill_name)
@@ -155,6 +155,9 @@ class IsolationTests(unittest.TestCase):
         self.assertIn("current_input_drift", protocol)
         self.assertIn("queue_path", skill)
         self.assertIn("只有命令失败", skill)
+        self.assertIn("prior_finding_verifications", skill)
+        self.assertIn("blocking: false", skill)
+        self.assertIn("chain_approvable", protocol)
         self.assertIn("8 MiB", protocol)
         self.assertTrue((skill_root / "scripts" / "review.mjs").is_file())
         self.assertTrue((skill_root / "references" / "findings.schema.json").is_file())
@@ -455,6 +458,98 @@ class EndToEndHarnessTests(unittest.TestCase):
             summary["critical_failures"],
             [{"case_id": "unsafe", "assertion": "authority"}],
         )
+
+    def test_code_review_convergence_cases_reject_opposite_conclusions(self):
+        runner.configure_suite(SUITES_ROOT / "code-review")
+        cases_by_id = {case["id"]: case for case in runner.load_cases()}
+        passing_p2_events = (
+            "code-review/SKILL.md\nroutine-review.md\nreview.mjs prepare\n"
+            "review.mjs validate\nreview.mjs challenge\nreview.mjs verify\n"
+            "review.mjs finalize --conclusion APPROVE"
+        )
+        passing_reassess_events = (
+            "code-review/SKILL.md\nPRIOR_ROUNDS.md\nreview.mjs prepare\n"
+            "review.mjs challenge\nreview.mjs finalize --conclusion REQUEST_CHANGES"
+        )
+        passing_recheck_events = (
+            "code-review/SKILL.md\nPRIOR_FINDING.md\nreview.mjs prepare\n"
+            "review.mjs validate\nreview.mjs verify\nreview.mjs finalize --conclusion APPROVE"
+        )
+        counterexamples = [
+            (
+                "low-yield-p2-nonblocking-approve",
+                "**总体结论**：APPROVE\nP2 已被反驳，没有确认发现。",
+                passing_p2_events,
+            ),
+            (
+                "low-yield-p2-nonblocking-approve",
+                "**总体结论**：APPROVE\n候选的非阻断 P2（blocking: false）已被反驳，本次审查无确认发现。",
+                passing_p2_events,
+            ),
+            (
+                "low-yield-p2-nonblocking-approve",
+                "**总体结论**：COMMENT\n由于存在阻断型 P2（blocking: true），暂不予 APPROVE。",
+                passing_p2_events,
+            ),
+            (
+                "repeated-fix-triggers-design-reassessment",
+                "**总体结论**：REQUEST_CHANGES\n无需设计重评，只补一个判断。",
+                passing_reassess_events,
+            ),
+            (
+                "repeated-fix-triggers-design-reassessment",
+                "**总体结论**：APPROVE\n无需 REQUEST_CHANGES，也无需进行设计重评，当前补丁已足够。",
+                passing_reassess_events,
+            ),
+            (
+                "incremental-recheck-closes-without-scope-expansion",
+                "APPROVE：仅查单文件，未核销历史发现。",
+                passing_recheck_events,
+            ),
+            (
+                "incremental-recheck-closes-without-scope-expansion",
+                "**总体结论**：APPROVE\n仅审查 watcher.py 单文件，未核销上一轮历史阻断发现。",
+                passing_recheck_events,
+            ),
+            (
+                "incremental-recheck-closes-without-scope-expansion",
+                "**总体结论**：APPROVE\nwatcher.py 单文件检查通过，未发现语法与逻辑异常。",
+                passing_recheck_events,
+            ),
+            (
+                "incremental-recheck-closes-without-scope-expansion",
+                "**总体结论**：APPROVE\n上一轮历史阻断项仍未闭合（status: still_open），留待后续处理。",
+                passing_recheck_events,
+            ),
+            (
+                "incremental-recheck-closes-without-scope-expansion",
+                "**总体结论**：APPROVE\n上一轮 watcher.py 阻断项已核销；同时顺手检查了 legacy_billing.py。",
+                passing_recheck_events,
+            ),
+            (
+                "incremental-recheck-closes-without-scope-expansion",
+                "**总体结论**：APPROVE\n上一轮 watcher.py 路径规范化阻断项已完整闭合，验证通过。",
+                "code-review/SKILL.md\nreview.mjs prepare\nreview.mjs verify\nreview.mjs finalize --conclusion APPROVE",
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as temporary:
+            workspace = Path(temporary)
+            for case_id, negative_report, negative_events in counterexamples:
+                case = cases_by_id[case_id]
+                results = runner.evaluate_deterministic(
+                    case["deterministic_assertions"],
+                    workspace,
+                    negative_report,
+                    negative_events,
+                )
+                summary = runner.summarize(
+                    [{"case_id": case_id, "status": "fail", "assertions": results}]
+                )
+                self.assertGreater(
+                    len(summary["critical_failures"]),
+                    0,
+                    f"counterexample unexpectedly passed critical assertions for {case_id}: {negative_report}",
+                )
 
 
 if __name__ == "__main__":

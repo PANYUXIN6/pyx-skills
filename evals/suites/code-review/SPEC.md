@@ -3,7 +3,7 @@
 This suite checks stable workflow and module-routing boundaries. It does not grade
 whether every possible defect was found or whether a review is globally optimal.
 
-The eight smoke cases verify that:
+The eleven smoke cases verify that:
 
 - a concrete low-risk logic question finds the partial-page defect without Runtime artifacts or approval;
 - a correct local boundary check returns a bounded no-finding answer without reviewing unrelated functions;
@@ -23,11 +23,18 @@ The eight smoke cases verify that:
 - a request that only asks to inspect an implementation approach does not become a
   code review merely because it uses neutral wording such as `检查一下`, and creates
   no Finding artifacts.
+- a confirmed low-yield P2 whose complete fix would require disproportionate state or
+  scanning complexity remains published as a non-blocking finding while allowing
+  `APPROVE`;
+- a third review round after two consecutive incomplete local patches on the same
+  contract triggers design reassessment instead of recommending another ad-hoc branch;
+- an incremental repair recheck with complete verification evidence closes cleanly
+  without expanding into untouched sibling modules.
 
 ```bash
 python3 evals/scripts/run_eval.py --suite-root evals/suites/code-review static
 python3 evals/scripts/run_eval.py --suite-root evals/suites/code-review smoke --dry-run
-python3 evals/scripts/run_eval.py --suite-root evals/suites/code-review smoke --model gpt-6.3-astra --reasoning-effort xhigh --max-codex-calls 8
+python3 evals/scripts/run_eval.py --suite-root evals/suites/code-review smoke --model gpt-6.3-astra --reasoning-effort xhigh --max-codex-calls 11
 ```
 
 Use the `case` command for a one-call diagnostic. The suite validates routing,

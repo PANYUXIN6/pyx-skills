@@ -5,7 +5,7 @@
   "additionalProperties": false,
   "required": ["schema_version", "challenges"],
   "properties": {
-    "schema_version": {"const": 1},
+    "schema_version": {"const": 2},
     "challenges": {
       "type": "array",
       "items": {
@@ -34,6 +34,7 @@
         "evidence",
         "scope_status",
         "final_severity",
+        "blocking",
         "severity_reason"
       ],
       "properties": {
@@ -49,6 +50,7 @@
         "evidence": {"type": "string", "minLength": 1},
         "scope_status": {"enum": ["contained", "expanded"]},
         "final_severity": {"enum": ["P0", "P1", "P2", "P3"]},
+        "blocking": {"type": "boolean"},
         "severity_reason": {"type": "string", "minLength": 1}
       }
     },
