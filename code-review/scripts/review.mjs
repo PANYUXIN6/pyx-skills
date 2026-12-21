@@ -29,10 +29,9 @@ const VALID_SEVERITIES = new Set(['P0', 'P1', 'P2', 'P3'])
 const HIGH_RISK_SEVERITIES = new Set(['P0', 'P1'])
 
 class ReviewToolError extends Error {
-  constructor(code, message, details = undefined) {
+  constructor(code, message) {
     super(message)
     this.code = code
-    this.details = details
   }
 }
 
@@ -236,9 +235,9 @@ function entryMetadataFromMode(gitMode) {
   return { git_mode: gitMode, file_type: 'file' }
 }
 
-function probeBinaryHead(fullPath, size) {
+function binaryHeadHash(fullPath, size) {
   const probeLen = Math.min(size, BINARY_PROBE_BYTES)
-  if (probeLen <= 0) return { isBinary: false, headHash: sha256(Buffer.alloc(0)) }
+  if (probeLen <= 0) return null
   const fd = openSync(fullPath, 'r')
   try {
     const buf = Buffer.allocUnsafe(probeLen)
@@ -249,7 +248,7 @@ function probeBinaryHead(fullPath, size) {
       offset += bytesRead
     }
     const slice = buf.subarray(0, offset)
-    return { isBinary: slice.includes(0), headHash: sha256(slice) }
+    return slice.includes(0) ? sha256(slice) : null
   } finally {
     closeSync(fd)
   }
@@ -291,9 +290,9 @@ function readWorkingTreeInput(repository, relativePath) {
   if (stats.size > MAX_REVIEW_BYTES) {
     return { state: 'oversized', reason: 'file_too_large', size: stats.size, buffer: null, metadata }
   }
-  const probe = probeBinaryHead(fullPath, stats.size)
-  if (probe.isBinary) {
-    return { state: 'binary', reason: 'binary', size: stats.size, head_sha256: probe.headHash, buffer: null, metadata }
+  const headHash = binaryHeadHash(fullPath, stats.size)
+  if (headHash !== null) {
+    return { state: 'binary', reason: 'binary', size: stats.size, head_sha256: headHash, buffer: null, metadata }
   }
   return { state: 'ok', buffer: readFileSync(fullPath), metadata }
 }
@@ -365,8 +364,7 @@ function parsePatchHunks(patchBuffer) {
   return hunks
 }
 
-function parseChangedRanges(patchBuffer) {
-  const hunks = parsePatchHunks(patchBuffer)
+function rangesFromHunks(hunks) {
   return {
     before: hunks.map((h) => h.before).filter(Boolean),
     after: hunks.map((h) => h.after).filter(Boolean),
@@ -443,11 +441,7 @@ function diffHunksNoIndex(beforeBuf, afterBuf) {
 }
 
 function diffBuffersNoIndex(beforeBuf, afterBuf) {
-  const hunks = diffHunksNoIndex(beforeBuf, afterBuf)
-  return {
-    before: hunks.map((h) => h.before).filter(Boolean),
-    after: hunks.map((h) => h.after).filter(Boolean),
-  }
+  return rangesFromHunks(diffHunksNoIndex(beforeBuf, afterBuf))
 }
 
 function detectExclusion(beforeInput, afterInput) {
@@ -469,9 +463,12 @@ function excludedSideFp(input) {
 
 const MISSING_INPUT = { state: 'missing', buffer: null, metadata: null }
 
-function buildRecord({ source, status, filePath, oldPath = null, beforeInput, afterInput, patchBuffer = null, changedRanges = null, priorMetadataChanges = [] }) {
+function buildRecord({
+  source, status, filePath, oldPath = null, beforeInput, afterInput,
+  excludedReason = detectExclusion(beforeInput, afterInput),
+  patchBuffer = null, changedRanges = null,
+}) {
   const id = `${source}:${filePath}`
-  const excludedReason = detectExclusion(beforeInput, afterInput)
   if (excludedReason) {
     return {
       excluded: {
@@ -485,7 +482,8 @@ function buildRecord({ source, status, filePath, oldPath = null, beforeInput, af
       },
     }
   }
-  const ranges = changedRanges ?? (patchBuffer ? parseChangedRanges(patchBuffer) : { before: [], after: [] })
+  const hunks = patchBuffer ? parsePatchHunks(patchBuffer) : null
+  const ranges = changedRanges ?? rangesFromHunks(hunks ?? [])
   const metadataChanges = patchBuffer ? extractMetadataChanges(patchBuffer) : []
   return {
     item: {
@@ -496,8 +494,7 @@ function buildRecord({ source, status, filePath, oldPath = null, beforeInput, af
       status,
       changed_ranges: ranges,
       metadata_changes: metadataChanges,
-      ...(priorMetadataChanges.length > 0 ? { prior_metadata_changes: priorMetadataChanges } : {}),
-      _hunks: patchBuffer ? parsePatchHunks(patchBuffer) : null,
+      _hunks: hunks,
       _before: beforeInput,
       _after: afterInput,
     },
@@ -514,9 +511,9 @@ function collectGitDiffLayer(repository, source, diffArgs, readBefore, readAfter
     const beforePath = entry.old_path ?? entry.path
     const beforeInput = entry.status === 'A' ? MISSING_INPUT : readBefore(beforePath)
     const afterInput = entry.status === 'D' ? MISSING_INPUT : readAfter(entry.path)
-    const preExcluded = detectExclusion(beforeInput, afterInput)
+    const excludedReason = detectExclusion(beforeInput, afterInput)
     let patchBuffer = null
-    if (!preExcluded) {
+    if (!excludedReason) {
       const pathArgs = entry.old_path ? [entry.old_path, entry.path] : [entry.path]
       patchBuffer = runGit(repository, [
         'diff', '--no-ext-diff', '--no-textconv', '--no-color', '-M', '--ignore-submodules=none', '--unified=0', ...diffArgs, '--', ...pathArgs,
@@ -529,6 +526,7 @@ function collectGitDiffLayer(repository, source, diffArgs, readBefore, readAfter
       oldPath: entry.old_path,
       beforeInput,
       afterInput,
+      excludedReason,
       patchBuffer,
     })
     if (built.excluded) excluded.push(built.excluded)
@@ -537,8 +535,7 @@ function collectGitDiffLayer(repository, source, diffArgs, readBefore, readAfter
   return { items, excluded }
 }
 
-function collectWorkspace(repository) {
-  const root = gitRepositoryRoot(repository)
+function collectWorkspace(root) {
   const headSha = resolveHeadCommit(root)
   const baseTree = headSha ?? EMPTY_TREE_SHA
   const readHead = (p) => (headSha ? readGitObjectInput(root, `${headSha}:${p}`, readGitTreeMetadata(root, headSha, p)) : MISSING_INPUT)
@@ -684,6 +681,17 @@ function incrementalMetadataChanges(entry, beforeInput, isRename) {
   return [...new Set([...renameLines, ...modeDiff])]
 }
 
+function buildDeltaRecord(filePath, beforeInput, afterInput, priorItem) {
+  const status = beforeInput.state === 'missing' ? 'A' : afterInput.state === 'missing' ? 'D' : 'M'
+  const built = buildRecord({ source: 'delta', status, filePath, beforeInput, afterInput })
+  if (built.excluded) return built
+  built.item.changed_ranges = diffBuffersNoIndex(beforeInput.buffer, afterInput.buffer)
+  built.item.metadata_changes = deltaModeChanges(beforeInput, afterInput)
+  const priorMeta = carryPriorMetadata(priorItem, afterInput)
+  if (priorMeta.length) built.item.prior_metadata_changes = priorMeta
+  return built
+}
+
 function collectSinceScopeFiles(root, priorDir, prior, normalizedExtra) {
   const priorItemsByPath = new Map()
   for (const item of [...(prior.unchanged_items ?? []), ...(prior.items ?? [])]) {
@@ -706,22 +714,9 @@ function collectSinceScopeFiles(root, priorDir, prior, normalizedExtra) {
         unchangedItems.push(cloneFrozenPriorItem(priorDir, priorItem))
         continue
       }
-      const status = beforeInput.state === 'missing' ? 'A' : afterInput.state === 'missing' ? 'D' : 'M'
-      const preExcluded = detectExclusion(beforeInput, afterInput)
-      const built = buildRecord({
-        source: 'delta',
-        status,
-        filePath,
-        beforeInput,
-        afterInput,
-        changedRanges: preExcluded ? null : diffBuffersNoIndex(beforeInput.buffer, afterInput.buffer),
-        priorMetadataChanges: carryPriorMetadata(priorItem, afterInput),
-      })
+      const built = buildDeltaRecord(filePath, beforeInput, afterInput, priorItem)
       if (built.excluded) excluded.push(built.excluded)
-      else {
-        built.item.metadata_changes = deltaModeChanges(beforeInput, afterInput)
-        items.push(built.item)
-      }
+      else items.push(built.item)
     } else if (wasExcluded) {
       if (afterInput.state === 'missing') continue
       const built = buildRecord({
@@ -867,8 +862,8 @@ function buildPriorGitIndex(root, priorDir, prior) {
 
 function collectSinceScopeGit(root, priorDir, prior, normalizedExtra) {
   const ctx = buildPriorGitIndex(root, priorDir, prior)
-  const currentHead = resolveHeadCommit(root)
   const ws = collectWorkspace(root)
+  const currentHead = ws.target.head_sha
   const wsState = workspaceStateSnapshot(ws)
 
   let committed = { items: [], excluded: [] }
@@ -987,7 +982,6 @@ function collectSinceScopeGit(root, priorDir, prior, normalizedExtra) {
     if (priorSame) handledPriorIds.add(priorSame.id)
   }
 
-  const emittedDeltaPaths = new Set()
   for (const priorItem of ctx.allItems) {
     if (handledPriorIds.has(priorItem.id) || emittedPaths.has(priorItem.path) || renamedFromPaths.has(priorItem.path) || excludedPathSet.has(priorItem.path)) {
       continue
@@ -999,25 +993,12 @@ function collectSinceScopeGit(root, priorDir, prior, normalizedExtra) {
       handledPriorIds.add(priorItem.id)
       continue
     }
-    if (emittedDeltaPaths.has(priorItem.path)) continue
-    emittedDeltaPaths.add(priorItem.path)
     const beforeInput = ctx.readPriorWorktree(priorItem.path)
-    const status = beforeInput.state === 'missing' ? 'A' : liveWt.state === 'missing' ? 'D' : 'M'
-    const preExcluded = detectExclusion(beforeInput, liveWt)
-    const built = buildRecord({
-      source: 'delta',
-      status,
-      filePath: priorItem.path,
-      beforeInput,
-      afterInput: liveWt,
-      changedRanges: preExcluded ? null : diffBuffersNoIndex(beforeInput.buffer, liveWt.buffer),
-      priorMetadataChanges: carryPriorMetadata(priorItem, liveWt),
-    })
+    const built = buildDeltaRecord(priorItem.path, beforeInput, liveWt, priorItem)
     if (built.excluded) {
       excluded.push(built.excluded)
       excludedPathSet.add(priorItem.path)
     } else {
-      built.item.metadata_changes = deltaModeChanges(beforeInput, liveWt)
       items.push(built.item)
       emittedPaths.add(priorItem.path)
     }
@@ -1028,21 +1009,11 @@ function collectSinceScopeGit(root, priorDir, prior, normalizedExtra) {
     const beforeInput = ctx.readPriorWorktree(filePath)
     const afterInput = readWorkingTreeInput(root, filePath)
     if (inputsMatch(beforeInput, afterInput)) continue
-    const status = beforeInput.state === 'missing' ? 'A' : afterInput.state === 'missing' ? 'D' : 'M'
-    const preExcluded = detectExclusion(beforeInput, afterInput)
-    const built = buildRecord({
-      source: 'delta',
-      status,
-      filePath,
-      beforeInput,
-      afterInput,
-      changedRanges: preExcluded ? null : diffBuffersNoIndex(beforeInput.buffer, afterInput.buffer),
-    })
+    const built = buildDeltaRecord(filePath, beforeInput, afterInput)
     if (built.excluded) {
       excluded.push(built.excluded)
       excludedPathSet.add(filePath)
     } else {
-      built.item.metadata_changes = deltaModeChanges(beforeInput, afterInput)
       items.push(built.item)
     }
   }
@@ -1051,9 +1022,10 @@ function collectSinceScopeGit(root, priorDir, prior, normalizedExtra) {
     if (emittedPaths.has(ex.path) || excludedPathSet.has(ex.path)) continue
     const liveWt = readWorkingTreeInput(root, ex.path)
     const liveHead = currentHead ? readGitObjectInput(root, `${currentHead}:${ex.path}`, readGitTreeMetadata(root, currentHead, ex.path)) : MISSING_INPUT
-    const stillReason = detectExclusion(MISSING_INPUT, liveWt) ?? detectExclusion(MISSING_INPUT, liveHead)
+    const worktreeReason = detectExclusion(MISSING_INPUT, liveWt)
+    const stillReason = worktreeReason ?? detectExclusion(MISSING_INPUT, liveHead)
     if (stillReason) {
-      const targetInput = detectExclusion(MISSING_INPUT, liveWt) ? liveWt : liveHead
+      const targetInput = worktreeReason ? liveWt : liveHead
       excluded.push({
         id: `prior_excluded:${ex.path}`,
         source: 'prior_excluded',
@@ -1185,7 +1157,7 @@ function detectDrift(scope) {
   if (scope.mode === 'range') return { fresh: true, drift: [] }
   const drift = []
   if (scope.mode === 'workspace') {
-    const live = collectWorkspace(scope.repository_root)
+    const live = collectWorkspace(gitRepositoryRoot(scope.repository_root))
     if (live.target.head_sha !== scope.target.head_sha) drift.push('HEAD')
     diffFingerprintMaps(drift, new Map(scope.items.map((i) => [i.id, itemFingerprint(i)])), new Map(live.items.map((i) => [i.id, rawItemFingerprint(i)])))
     diffFingerprintMaps(drift, new Map((scope.excluded ?? []).map((e) => [e.id, excludedFingerprint(e)])), new Map(live.excluded.map((e) => [e.id, excludedFingerprint(e)])))
@@ -1205,13 +1177,13 @@ function detectDrift(scope) {
     diffFingerprintMaps(drift, new Map(scope.items.map((i) => [i.id, itemFingerprint(i)])), liveItems)
     diffFingerprintMaps(drift, new Map((scope.excluded ?? []).map((e) => [e.id, excludedFingerprint(e)])), liveExcluded)
   } else if (scope.mode === 'since-scope') {
+    const live = collectSinceScope(scope.repository_root, scope.target.prior_scope_dir, scope.target.extra_files ?? [])
     if (scope.workspace_state) {
-      const liveWs = workspaceStateSnapshot(collectWorkspace(scope.repository_root))
+      const liveWs = live.workspace_state
       if (liveWs.head_sha !== scope.workspace_state.head_sha) drift.push('HEAD')
       diffFingerprintMaps(drift, new Map(Object.entries(scope.workspace_state.items)), new Map(Object.entries(liveWs.items)))
       diffFingerprintMaps(drift, new Map(Object.entries(scope.workspace_state.excluded)), new Map(Object.entries(liveWs.excluded)))
     }
-    const live = collectSinceScope(scope.repository_root, scope.target.prior_scope_dir, scope.target.extra_files ?? [])
     if (live.target.head_sha !== scope.target.head_sha) drift.push('HEAD')
     diffFingerprintMaps(
       drift,
@@ -1234,18 +1206,17 @@ function intervalsOverlap(start, end, range) {
 function resolveAnchorItem(scope, anchor, side) {
   if (anchor.item_id) {
     const inItems = scope.items.find((i) => i.id === anchor.item_id)
-    if (inItems) return { item: inItems, isUnchanged: false }
+    if (inItems) return { item: inItems }
     const inUnchanged = (scope.unchanged_items ?? []).find((i) => i.id === anchor.item_id)
     if (!inUnchanged) return { error: { code: 'ANCHOR_OUTSIDE_SCOPE', message: `item_id 不在冻结范围内：${anchor.item_id}` } }
     if (!HIGH_RISK_SEVERITIES.has(anchor.severity) && anchor.prior_open !== true) {
       return { error: { code: 'OUTSIDE_REPAIR_DELTA', message: `增量复核中 ${anchor.severity} 不能锚定未改动文件：${inUnchanged.path}` } }
     }
-    return { item: inUnchanged, isUnchanged: true }
+    return { item: inUnchanged }
   }
   const relPath = normalizeRelativePath(scope.repository_root, anchor.path, false)
   const matchesPath = (item) => (side === 'before' ? (item.old_path ?? item.path) === relPath : item.path === relPath)
   let candidates = scope.items.filter((i) => matchesPath(i) && (!anchor.source || i.source === anchor.source))
-  let isUnchanged = false
   if (candidates.length === 0 && scope.mode === 'since-scope') {
     const unchanged = (scope.unchanged_items ?? []).filter((i) => matchesPath(i) && (!anchor.source || i.source === anchor.source))
     if (unchanged.length > 0) {
@@ -1253,7 +1224,6 @@ function resolveAnchorItem(scope, anchor, side) {
         return { error: { code: 'OUTSIDE_REPAIR_DELTA', message: `增量复核中 ${anchor.severity} 不能锚定未改动文件：${relPath}` } }
       }
       candidates = unchanged
-      isUnchanged = true
     }
   }
   if (candidates.length === 0) {
@@ -1270,7 +1240,7 @@ function resolveAnchorItem(scope, anchor, side) {
       },
     }
   }
-  return { item: candidates[0], isUnchanged }
+  return { item: candidates[0] }
 }
 
 function verifyOneAnchor(scopeDir, scope, anchor, index) {
@@ -1405,7 +1375,7 @@ function runScopeCommand(options) {
   } else if (options.files.length > 0) {
     collection = collectExplicitFiles(repo, options.files)
   } else {
-    collection = collectWorkspace(repo)
+    collection = collectWorkspace(gitRepositoryRoot(repo))
   }
   return freezeScope(collection, options['out-root'])
 }
@@ -1496,7 +1466,7 @@ if (isEntrypoint) {
     process.exitCode = main(process.argv.slice(2))
   } catch (error) {
     const payload = error instanceof ReviewToolError
-      ? { ok: false, error: { code: error.code, message: error.message, ...(error.details ? { details: error.details } : {}) } }
+      ? { ok: false, error: { code: error.code, message: error.message } }
       : { ok: false, error: { code: 'UNEXPECTED_ERROR', message: error instanceof Error ? error.message : String(error) } }
     process.stderr.write(`${JSON.stringify(payload, null, 2)}\n`)
     process.exitCode = 1

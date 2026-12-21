@@ -43,7 +43,7 @@ node <skill-directory>/scripts/review.mjs scope --repo <repository> --since-scop
 
 ### 步骤 2：读规范、选主流程与维度模块
 
-先依据冻结路径读取相关仓库规则、模块契约与直接调用方，再完整阅读且**只阅读一个**主流程：
+按准入铁律第 2 条完成规范与调用方映射后，选定并完整阅读**一个**主流程。
 
 | 场景 | 主流程 |
 |---|---|
@@ -67,7 +67,7 @@ node <skill-directory>/scripts/review.mjs scope --repo <repository> --since-scop
 
 ### 步骤 4：质疑候选项并定案阻断
 
-存在候选 Finding 时，完整阅读 [发现质疑协议](references/finding-challenge.md)，逐条执行有界证伪（高风险/高争议项按协议委派独立只读子代理），独立定案 `P0–P3` 与 `blocking`：`P0/P1` 必阻断，`P3` 不阻断，`P2` 依实际影响与修复成本判定（`blocking: false` 的确认 P2 照常发布但不阻断 `APPROVE`）。
+有候选 Finding 时，完整阅读[发现质疑协议](references/finding-challenge.md)，按风险逐条自行质疑或委派独立验证者。先定严重性，再判 `blocking`。已确认且 `blocking: false` 的 P2 照常发布，不阻断 `APPROVE`。
 
 ### 步骤 5：核验锚点与输入漂移
 
@@ -89,4 +89,3 @@ node <skill-directory>/scripts/review.mjs verify-anchors --scope <scope-dir> --i
 - **必需基线无效**：立即停止比较审查，不做通过/失败或回归归因。
 - **无基线的当前状态验收**：继续审查当前实现，但须披露无法做历史变更或回归归因。
 - **缺少已确认验收来源**：询问规格/工单位置；仅用户确认不存在时省略规格维度。
-- **输入漂移**：不沿用旧快照结论，重跑 `scope` 后重新核对。
