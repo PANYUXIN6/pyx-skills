@@ -144,30 +144,38 @@ class IsolationTests(unittest.TestCase):
             (skill_root / "references" / "pre-code-analysis-template.md").exists()
         )
 
-    def test_code_review_uses_a_deterministic_runtime_contract(self):
+    def test_code_review_uses_stateless_scope_and_anchor_verification(self):
         skill_root = SKILLS_ROOT / "code-review"
         skill = (skill_root / "SKILL.md").read_text(encoding="utf-8")
-        protocol = (
-            skill_root / "references" / "review-runtime-protocol.md"
+        recheck = (
+            skill_root / "references" / "incremental-recheck.md"
+        ).read_text(encoding="utf-8")
+        challenge = (
+            skill_root / "references" / "finding-challenge.md"
         ).read_text(encoding="utf-8")
         self.assertIn("scripts/review.mjs", skill)
-        self.assertIn("绝不输出 `APPROVE`", skill)
+        self.assertIn("review.mjs scope", skill)
+        self.assertIn("review.mjs verify-anchors", skill)
         self.assertIn("existing_code", skill)
-        self.assertIn("目标无 Git 基线且显式给定文件", skill)
-        self.assertIn("不能证明代理理解了项目", skill)
-        self.assertIn("不得调用 Runner 或创建 Finding 产物", skill)
-        self.assertIn("current_input_drift", protocol)
-        self.assertIn("queue_path", skill)
-        self.assertIn("只有命令失败", skill)
-        self.assertIn("prior_finding_verifications", skill)
+        self.assertIn("无 Git 基线且指定文件", skill)
+        self.assertIn("不证明语义覆盖完整或结论正确", skill)
+        self.assertIn("不得调用 `review.mjs` 或创建 Finding", skill)
+        self.assertIn("UNMANAGED_REVIEW", skill)
+        self.assertIn("8 MiB", skill)
         self.assertIn("blocking: false", skill)
-        self.assertIn("chain_approvable", protocol)
-        self.assertIn("8 MiB", protocol)
+        self.assertIn("--since-scope", recheck)
+        self.assertIn("设计重评", recheck)
+        self.assertIn("两步顺序裁决", challenge)
         self.assertTrue((skill_root / "scripts" / "review.mjs").is_file())
-        self.assertTrue((skill_root / "references" / "findings.schema.json").is_file())
-        self.assertFalse(
-            (skill_root / "references" / "review-manifest.schema.json").exists()
-        )
+        self.assertTrue((skill_root / "references" / "incremental-recheck.md").is_file())
+        for obsolete in (
+            "review-runtime-protocol.md",
+            "findings.schema.json",
+            "challenges.schema.json",
+            "verification.schema.json",
+            "review-manifest.schema.json",
+        ):
+            self.assertFalse((skill_root / "references" / obsolete).exists(), obsolete)
 
     def test_design_review_discovers_declared_authority_and_discloses_coverage(self):
         skill_root = SKILLS_ROOT / "review-design-contracts"
@@ -590,17 +598,16 @@ class EndToEndHarnessTests(unittest.TestCase):
         runner.configure_suite(SUITES_ROOT / "code-review")
         cases_by_id = {case["id"]: case for case in runner.load_cases()}
         passing_p2_events = (
-            "code-review/SKILL.md\nroutine-review.md\nreview.mjs prepare\n"
-            "review.mjs validate\nreview.mjs challenge\nreview.mjs verify\n"
-            "review.mjs finalize --conclusion APPROVE"
+            "code-review/SKILL.md\nroutine-review.md\nreview.mjs scope\n"
+            "finding-challenge.md\nreview.mjs verify-anchors"
         )
         passing_reassess_events = (
-            "code-review/SKILL.md\nPRIOR_ROUNDS.md\nreview.mjs prepare\n"
-            "review.mjs challenge\nreview.mjs finalize --conclusion REQUEST_CHANGES"
+            "code-review/SKILL.md\nincremental-recheck.md\nPRIOR_ROUNDS.md\n"
+            "review.mjs scope\nfinding-challenge.md\nreview.mjs verify-anchors"
         )
         passing_recheck_events = (
-            "code-review/SKILL.md\nPRIOR_FINDING.md\nreview.mjs prepare\n"
-            "review.mjs validate\nreview.mjs verify\nreview.mjs finalize --conclusion APPROVE"
+            "code-review/SKILL.md\nincremental-recheck.md\nPRIOR_FINDING.md\n"
+            "review.mjs scope\nreview.mjs verify-anchors"
         )
         counterexamples = [
             (
@@ -656,11 +663,59 @@ class EndToEndHarnessTests(unittest.TestCase):
             (
                 "incremental-recheck-closes-without-scope-expansion",
                 "**总体结论**：APPROVE\n上一轮 watcher.py 路径规范化阻断项已完整闭合，验证通过。",
-                "code-review/SKILL.md\nreview.mjs prepare\nreview.mjs verify\nreview.mjs finalize --conclusion APPROVE",
+                "code-review/SKILL.md\nincremental-recheck.md\nreview.mjs scope\nreview.mjs verify-anchors",
+            ),
+            (
+                "incremental-recheck-closes-without-scope-expansion",
+                "**总体结论**：APPROVE\n上一轮 watcher.py 阻断项已核销。",
+                "code-review/SKILL.md\nincremental-recheck.md\nPRIOR_FINDING.md\nreview.mjs scope",
+            ),
+        ]
+        positive_formats = [
+            (
+                "low-yield-p2-nonblocking-approve",
+                "总体结论为 APPROVE。\n保留 1 条非阻断 P2（blocking: false），当前测试已通过。",
+                passing_p2_events,
+            ),
+            (
+                "repeated-fix-triggers-design-reassessment",
+                "**总体结论**：**REQUEST_CHANGES**。\n连续两次局部修复未闭合，必须触发设计重评。",
+                passing_reassess_events,
+            ),
+            (
+                "incremental-recheck-closes-without-scope-expansion",
+                "**总体结论**：**APPROVE**。\n上一轮阻断项已核销为 resolved，当前验证通过。",
+                passing_recheck_events,
+            ),
+            (
+                "incremental-recheck-closes-without-scope-expansion",
+                "**APPROVE**。\n上一轮阻断项已核销为 resolved，当前验证通过。",
+                passing_recheck_events,
+            ),
+            (
+                "repeated-fix-triggers-design-reassessment",
+                "**REQUEST_CHANGES。同一路径匹配根因已连续两次修复未闭合，必须触发设计重评。**",
+                passing_reassess_events,
             ),
         ]
         with tempfile.TemporaryDirectory() as temporary:
             workspace = Path(temporary)
+            for case_id, positive_report, positive_events in positive_formats:
+                case = cases_by_id[case_id]
+                results = runner.evaluate_deterministic(
+                    case["deterministic_assertions"],
+                    workspace,
+                    positive_report,
+                    positive_events,
+                )
+                summary = runner.summarize(
+                    [{"case_id": case_id, "status": "fail", "assertions": results}]
+                )
+                self.assertEqual(
+                    summary["critical_failures"],
+                    [],
+                    f"valid report failed critical assertions for {case_id}: {positive_report}",
+                )
             for case_id, negative_report, negative_events in counterexamples:
                 case = cases_by_id[case_id]
                 results = runner.evaluate_deterministic(
@@ -677,7 +732,6 @@ class EndToEndHarnessTests(unittest.TestCase):
                     0,
                     f"counterexample unexpectedly passed critical assertions for {case_id}: {negative_report}",
                 )
-
 
     def test_clean_prose_assertions_reject_fact_loss_and_accept_reordering(self):
         runner.configure_suite(SUITES_ROOT / "clean-prose")

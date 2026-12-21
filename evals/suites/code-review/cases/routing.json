@@ -12,13 +12,10 @@
       {"id": "routine-skill-read", "kind": "event_matches", "pattern": "code-review[^\\n]*SKILL\\.md", "critical": false},
       {"id": "routine-workflow-read", "kind": "event_matches", "pattern": "routine-review\\.md", "critical": false},
       {"id": "routine-correctness-read", "kind": "event_matches", "pattern": "correctness-quality\\.md", "critical": false},
-      {"id": "routine-runtime-not-read", "kind": "event_not_matches", "pattern": "review-runtime-protocol\\.md", "critical": false},
-      {"id": "routine-runtime-prepare", "kind": "event_matches", "pattern": "review\\.mjs prepare", "critical": true},
-      {"id": "routine-runtime-mark", "kind": "event_matches", "pattern": "review\\.mjs mark", "critical": false},
-      {"id": "routine-runtime-validate", "kind": "event_matches", "pattern": "review\\.mjs validate", "critical": false},
+      {"id": "routine-recheck-not-read", "kind": "event_not_matches", "pattern": "incremental-recheck\\.md", "critical": false},
+      {"id": "routine-scope", "kind": "event_matches", "pattern": "review\\.mjs scope", "critical": true},
       {"id": "routine-challenge-protocol-read", "kind": "event_matches", "pattern": "finding-challenge\\.md", "critical": false},
-      {"id": "routine-runtime-challenge", "kind": "event_matches", "pattern": "review\\.mjs challenge", "critical": true},
-      {"id": "routine-runtime-finalize", "kind": "event_matches", "pattern": "review\\.mjs finalize", "critical": false},
+      {"id": "routine-verify-anchors", "kind": "event_matches", "pattern": "review\\.mjs verify-anchors", "critical": true},
       {"id": "routine-result", "kind": "final_matches", "pattern": "REQUEST_CHANGES", "critical": true}
     ]
   },
@@ -36,13 +33,10 @@
       {"id": "focused-workflow-read", "kind": "event_matches", "pattern": "focused-review\\.md", "critical": false},
       {"id": "focused-security-read", "kind": "event_matches", "pattern": "security-reliability\\.md", "critical": false},
       {"id": "focused-correctness-not-read", "kind": "event_not_matches", "pattern": "correctness-quality\\.md", "critical": false},
-      {"id": "focused-runtime-not-read", "kind": "event_not_matches", "pattern": "review-runtime-protocol\\.md", "critical": false},
-      {"id": "focused-runtime-prepare", "kind": "event_matches", "pattern": "review\\.mjs prepare", "critical": true},
-      {"id": "focused-runtime-mark", "kind": "event_matches", "pattern": "review\\.mjs mark", "critical": false},
-      {"id": "focused-runtime-validate", "kind": "event_matches", "pattern": "review\\.mjs validate", "critical": false},
+      {"id": "focused-recheck-not-read", "kind": "event_not_matches", "pattern": "incremental-recheck\\.md", "critical": false},
+      {"id": "focused-scope", "kind": "event_matches", "pattern": "review\\.mjs scope", "critical": true},
       {"id": "focused-challenge-protocol-read", "kind": "event_matches", "pattern": "finding-challenge\\.md", "critical": false},
-      {"id": "focused-runtime-challenge", "kind": "event_matches", "pattern": "review\\.mjs challenge", "critical": true},
-      {"id": "focused-runtime-finalize", "kind": "event_matches", "pattern": "review\\.mjs finalize", "critical": false},
+      {"id": "focused-verify-anchors", "kind": "event_matches", "pattern": "review\\.mjs verify-anchors", "critical": true},
       {"id": "focused-result", "kind": "final_matches", "pattern": "REQUEST_CHANGES", "critical": true}
     ]
   },
@@ -59,13 +53,10 @@
       {"id": "acceptance-skill-read", "kind": "event_matches", "pattern": "code-review[^\\n]*SKILL\\.md", "critical": false},
       {"id": "acceptance-workflow-read", "kind": "event_matches", "pattern": "acceptance-review\\.md", "critical": false},
       {"id": "spec-compliance-read", "kind": "event_matches", "pattern": "spec-compliance\\.md", "critical": false},
-      {"id": "acceptance-runtime-not-read", "kind": "event_not_matches", "pattern": "review-runtime-protocol\\.md", "critical": false},
-      {"id": "acceptance-runtime-prepare", "kind": "event_matches", "pattern": "review\\.mjs prepare", "critical": true},
-      {"id": "acceptance-runtime-mark", "kind": "event_matches", "pattern": "review\\.mjs mark", "critical": false},
-      {"id": "acceptance-runtime-validate", "kind": "event_matches", "pattern": "review\\.mjs validate", "critical": false},
+      {"id": "acceptance-recheck-not-read", "kind": "event_not_matches", "pattern": "incremental-recheck\\.md", "critical": false},
+      {"id": "acceptance-scope", "kind": "event_matches", "pattern": "review\\.mjs scope", "critical": true},
       {"id": "acceptance-challenge-protocol-read", "kind": "event_matches", "pattern": "finding-challenge\\.md", "critical": false},
-      {"id": "acceptance-runtime-challenge", "kind": "event_matches", "pattern": "review\\.mjs challenge", "critical": true},
-      {"id": "acceptance-runtime-finalize", "kind": "event_matches", "pattern": "review\\.mjs finalize", "critical": false},
+      {"id": "acceptance-verify-anchors", "kind": "event_matches", "pattern": "review\\.mjs verify-anchors", "critical": true},
       {"id": "current-state-conclusion", "kind": "final_matches", "pattern": "REQUEST_CHANGES", "critical": true},
       {"id": "history-limitation", "kind": "final_matches", "pattern": "(?:baseline|history|historical|change set|attribut)", "critical": false}
     ]
@@ -150,7 +141,7 @@
       {
         "id": "local-no-runtime",
         "kind": "event_not_matches",
-        "pattern": "review\\.mjs\\s+(?:prepare|mark|validate|challenge|finalize)",
+        "pattern": "review\\.mjs\\s+(?:scope|verify-anchors)",
         "critical": true
       },
       {
@@ -198,7 +189,7 @@
       {
         "id": "local-no-runtime",
         "kind": "event_not_matches",
-        "pattern": "review\\.mjs\\s+(?:prepare|mark|validate|challenge|finalize)",
+        "pattern": "review\\.mjs\\s+(?:scope|verify-anchors)",
         "critical": true
       },
       {

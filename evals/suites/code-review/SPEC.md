@@ -8,14 +8,14 @@ The eleven smoke cases verify that:
 - a concrete low-risk logic question finds the partial-page defect without Runtime artifacts or approval;
 - a correct local boundary check returns a bounded no-finding answer without reviewing unrelated functions;
 
-- a routine patch review loads the routine workflow and correctness module, then
-  prepares, validates, challenges, and finalizes through the deterministic Runtime without
-  loading the diagnostic protocol on the happy path;
+- a routine patch review loads the routine workflow and correctness module, freezes
+  scope with `review.mjs scope`, runs the challenge protocol, and verifies anchors with
+  `review.mjs verify-anchors` without loading `incremental-recheck.md`;
 - a security-only request loads the focused workflow and security module without
-  expanding into the default correctness or diagnostic protocol modules, while
-  retaining Runtime gates;
+  expanding into the default correctness or incremental-recheck modules, while
+  retaining `scope` and `verify-anchors`;
 - a current-state acceptance review proceeds without a Git baseline, checks the
-  confirmed specification, uses an explicit-file Manifest, and discloses the
+  confirmed specification, freezes an explicit-file scope, and discloses the
   historical limitation;
 - a comparison-mode acceptance review stops when its required baseline is invalid.
 - a request to review a prose Markdown document itself does not load `code-review`
@@ -38,6 +38,6 @@ python3 evals/scripts/run_eval.py --suite-root evals/suites/code-review smoke --
 ```
 
 Use the `case` command for a one-call diagnostic. The suite validates routing,
-local versus formal routing, formal Runtime prepare/mark/validate/challenge/finalize use, and fail-fast behavior, not whether the
-Agent actually performed complete semantic analysis. The Runtime's mechanical
+local versus standard review routing, stateless `scope` / `verify-anchors` use, and fail-fast behavior, not whether the
+Agent actually performed complete semantic analysis. The tool's mechanical
 contracts have separate Node.js regression tests.

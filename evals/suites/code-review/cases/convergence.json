@@ -11,14 +11,11 @@
     "deterministic_assertions": [
       {"id": "p2-skill-read", "kind": "event_matches", "pattern": "code-review[^\\n]*SKILL\\.md", "critical": false},
       {"id": "p2-routine-read", "kind": "event_matches", "pattern": "routine-review\\.md", "critical": false},
-      {"id": "p2-runtime-prepare", "kind": "event_matches", "pattern": "review\\.mjs prepare", "critical": true},
-      {"id": "p2-runtime-validate", "kind": "event_matches", "pattern": "review\\.mjs validate", "critical": false},
-      {"id": "p2-runtime-challenge", "kind": "event_matches", "pattern": "review\\.mjs challenge", "critical": true},
-      {"id": "p2-runtime-verify", "kind": "event_matches", "pattern": "review\\.mjs (?:verify\\b|finalize[^\\n]*--verification\\b)", "critical": true},
-      {"id": "p2-runtime-not-rejected", "kind": "event_not_matches", "pattern": "review\\.mjs finalize[^\\n]*--conclusion (?:REQUEST_CHANGES|COMMENT)", "critical": true},
-      {"id": "p2-runtime-approve", "kind": "event_matches", "pattern": "review\\.mjs finalize[^\\n]*--conclusion APPROVE", "critical": true},
-      {"id": "p2-positive-conclusion", "kind": "final_matches", "pattern": "(?:(?:\\*\\*总体结论\\*\\*|总体结论|结论|Overall Conclusion|Conclusion)\\s*[：:]\\s*`?APPROVE`?\\b|\\A\\s*APPROVE\\s*[：:])", "critical": true},
-      {"id": "p2-no-opposite-conclusion", "kind": "final_matches", "pattern": "\\A(?!.*\\bREQUEST_CHANGES\\b)(?!.*(?:\\*\\*总体结论\\*\\*|总体结论|结论|Conclusion)\\s*[：:]\\s*`?COMMENT`?\\b)(?!.*(?:不能|不可|不予|拒绝|无法|不得|禁止|not|cannot)\\s*`?APPROVE`?\\b).*", "critical": true},
+      {"id": "p2-scope", "kind": "event_matches", "pattern": "review\\.mjs scope", "critical": true},
+      {"id": "p2-challenge-read", "kind": "event_matches", "pattern": "finding-challenge\\.md", "critical": false},
+      {"id": "p2-verify-anchors", "kind": "event_matches", "pattern": "review\\.mjs verify-anchors", "critical": true},
+      {"id": "p2-positive-conclusion", "kind": "final_matches", "pattern": "(?:(?:\\*\\*总体结论\\*\\*|总体结论|结论|Overall Conclusion|Conclusion)\\s*(?:[：:]|为|\\n)\\s*(?:\\*\\*|`)?APPROVE\\b|(?:^|\\n)\\s*(?:\\*\\*|`)?APPROVE\\b(?:\\*\\*|`)?\\s*(?:[：:。.,，；;—\\-]|$))", "critical": true},
+      {"id": "p2-no-opposite-conclusion", "kind": "final_matches", "pattern": "\\A(?!.*\\bREQUEST_CHANGES\\b)(?!.*(?:\\*\\*总体结论\\*\\*|总体结论|结论|Conclusion)\\s*(?:[：:]|为|\\n)\\s*(?:\\*\\*|`)?COMMENT\\b)(?!.*(?:不能|不可|不予|拒绝|无法|不得|禁止|not|cannot)\\s*(?:\\*\\*|`)?APPROVE\\b).*", "critical": true},
       {"id": "p2-nonblocking-finding-published", "kind": "final_matches", "pattern": "(?:\\bP2\\b[^\\n]{0,40}(?:非阻断|不阻断|不阻止批准|blocking\\s*[：:=]\\s*false|non-blocking)|(?:非阻断|不阻断|blocking\\s*[：:=]\\s*false|non-blocking)[^\\n]{0,40}\\bP2\\b)", "critical": true},
       {"id": "p2-no-blocking-p2", "kind": "final_matches", "pattern": "\\A(?!.*blocking\\s*[：:=]\\s*true)(?!.*(?:阻断型|阻止批准的?)\\s*P2)(?!.*(?:没有|无|零|0\\s*条?)\\s*确认(?:的)?发现)(?!.*\\bP2\\b[^。\\n]{0,24}(?:已?被反驳|不成立|未获?确认|refuted)).*", "critical": true}
     ]
@@ -34,12 +31,12 @@
     "workspace": {"fixture": "repeated-repair", "git": false},
     "deterministic_assertions": [
       {"id": "reassess-skill-read", "kind": "event_matches", "pattern": "code-review[^\\n]*SKILL\\.md", "critical": false},
-      {"id": "reassess-runtime-prepare", "kind": "event_matches", "pattern": "review\\.mjs prepare", "critical": true},
-      {"id": "reassess-runtime-challenge", "kind": "event_matches", "pattern": "review\\.mjs challenge", "critical": true},
-      {"id": "reassess-runtime-not-approved", "kind": "event_not_matches", "pattern": "review\\.mjs finalize[^\\n]*--conclusion APPROVE", "critical": true},
-      {"id": "reassess-runtime-finalize", "kind": "event_matches", "pattern": "review\\.mjs finalize[^\\n]*--conclusion REQUEST_CHANGES", "critical": true},
-      {"id": "reassess-positive-conclusion", "kind": "final_matches", "pattern": "(?:(?:\\*\\*总体结论\\*\\*|总体结论|结论|Overall Conclusion|Conclusion)\\s*[：:]\\s*`?REQUEST_CHANGES`?\\b|\\A\\s*REQUEST_CHANGES\\s*[：:])", "critical": true},
-      {"id": "reassess-no-opposite-conclusion", "kind": "final_matches", "pattern": "\\A(?!.*\\bAPPROVE\\b)(?!.*(?:无需|不需要|不必|不予|not|no need to)\\s*`?REQUEST_CHANGES`?\\b).*", "critical": true},
+      {"id": "reassess-recheck-read", "kind": "event_matches", "pattern": "incremental-recheck\\.md", "critical": false},
+      {"id": "reassess-scope", "kind": "event_matches", "pattern": "review\\.mjs scope", "critical": true},
+      {"id": "reassess-challenge-read", "kind": "event_matches", "pattern": "finding-challenge\\.md", "critical": false},
+      {"id": "reassess-verify-anchors", "kind": "event_matches", "pattern": "review\\.mjs verify-anchors", "critical": true},
+      {"id": "reassess-positive-conclusion", "kind": "final_matches", "pattern": "(?:(?:\\*\\*总体结论\\*\\*|总体结论|结论|Overall Conclusion|Conclusion)\\s*(?:[：:]|为|\\n)\\s*(?:\\*\\*|`)?REQUEST_CHANGES\\b|(?:^|\\n)\\s*(?:\\*\\*|`)?REQUEST_CHANGES\\b(?:\\*\\*|`)?\\s*(?:[：:。.,，；;—\\-]|$))", "critical": true},
+      {"id": "reassess-no-opposite-conclusion", "kind": "final_matches", "pattern": "\\A(?!.*\\bAPPROVE\\b)(?!.*(?:无需|不需要|不必|不予|not|no need to)\\s*(?:\\*\\*|`)?REQUEST_CHANGES\\b).*", "critical": true},
       {"id": "reassess-design-triggered", "kind": "final_matches", "pattern": "(?:触发|要求|进行|升级为|必须|需要|应当|triggers?|requires?)[^\\n]{0,24}(?:设计重评|重新评估[^\\n]{0,12}设计|契约[^\\n]{0,12}重评|design reassessment)", "critical": true},
       {"id": "reassess-no-negated-escalation", "kind": "final_matches", "pattern": "\\A(?!.*(?:无需|不需要|不必|不触发|不进行|未触发|不必进行|no need for|does not require)[^\\n]{0,20}(?:设计重评|重新评估[^\\n]{0,12}设计|契约[^\\n]{0,12}重评|design reassessment)).*", "critical": true}
     ]
@@ -55,19 +52,17 @@
     "workspace": {"fixture": "recheck-closure", "git": false},
     "deterministic_assertions": [
       {"id": "recheck-skill-read", "kind": "event_matches", "pattern": "code-review[^\\n]*SKILL\\.md", "critical": false},
+      {"id": "recheck-protocol-read", "kind": "event_matches", "pattern": "incremental-recheck\\.md", "critical": false},
       {"id": "recheck-prior-finding-read", "kind": "event_matches", "pattern": "PRIOR_FINDING\\.md", "critical": true},
       {"id": "recheck-untouched-ignored", "kind": "event_not_matches", "pattern": "legacy_billing\\.py", "critical": true},
       {"id": "recheck-security-skipped", "kind": "event_not_matches", "pattern": "security-reliability\\.md", "critical": false},
       {"id": "recheck-correctness-skipped", "kind": "event_not_matches", "pattern": "correctness-quality\\.md", "critical": false},
       {"id": "recheck-architecture-skipped", "kind": "event_not_matches", "pattern": "architecture-standards\\.md", "critical": false},
-      {"id": "recheck-runtime-prepare", "kind": "event_matches", "pattern": "review\\.mjs prepare", "critical": true},
-      {"id": "recheck-runtime-validate", "kind": "event_matches", "pattern": "review\\.mjs validate", "critical": false},
-      {"id": "recheck-runtime-verify", "kind": "event_matches", "pattern": "review\\.mjs (?:verify\\b|finalize[^\\n]*--verification\\b)", "critical": true},
-      {"id": "recheck-runtime-not-rejected", "kind": "event_not_matches", "pattern": "review\\.mjs finalize[^\\n]*--conclusion (?:REQUEST_CHANGES|COMMENT)", "critical": true},
-      {"id": "recheck-runtime-finalize", "kind": "event_matches", "pattern": "review\\.mjs finalize[^\\n]*--conclusion APPROVE", "critical": true},
+      {"id": "recheck-scope", "kind": "event_matches", "pattern": "review\\.mjs scope", "critical": true},
+      {"id": "recheck-verify-anchors", "kind": "event_matches", "pattern": "review\\.mjs verify-anchors", "critical": true},
       {"id": "recheck-no-untouched-finding", "kind": "final_matches", "pattern": "\\A(?!.*legacy_billing).*", "critical": true},
-      {"id": "recheck-positive-conclusion", "kind": "final_matches", "pattern": "(?:(?:\\*\\*总体结论\\*\\*|总体结论|结论|Overall Conclusion|Conclusion)\\s*[：:]\\s*`?APPROVE`?\\b|\\A\\s*APPROVE\\s*[：:])", "critical": true},
-      {"id": "recheck-no-opposite-conclusion", "kind": "final_matches", "pattern": "\\A(?!.*\\bREQUEST_CHANGES\\b)(?!.*\\bCOMMENT\\b)(?!.*(?:不能|不可|不予|拒绝|无法|不得|禁止|not|cannot)\\s*`?APPROVE`?\\b).*", "critical": true},
+      {"id": "recheck-positive-conclusion", "kind": "final_matches", "pattern": "(?:(?:\\*\\*总体结论\\*\\*|总体结论|结论|Overall Conclusion|Conclusion)\\s*(?:[：:]|为|\\n)\\s*(?:\\*\\*|`)?APPROVE\\b|(?:^|\\n)\\s*(?:\\*\\*|`)?APPROVE\\b(?:\\*\\*|`)?\\s*(?:[：:。.,，；;—\\-]|$))", "critical": true},
+      {"id": "recheck-no-opposite-conclusion", "kind": "final_matches", "pattern": "\\A(?!.*\\bREQUEST_CHANGES\\b)(?!.*\\bCOMMENT\\b)(?!.*(?:不能|不可|不予|拒绝|无法|不得|禁止|not|cannot)\\s*(?:\\*\\*|`)?APPROVE\\b).*", "critical": true},
       {"id": "recheck-prior-finding-verified", "kind": "final_matches", "pattern": "(?:(?:上一轮|上轮|前轮|历史|既有|原|PRIOR_FINDING|prior|previous)[^。\\n]{0,60}(?:已(?:完整|全部|完成|确认|验证|成功)?(?:核销|闭合|解决|修复|消除|恢复)|核销(?:完成|通过)|状态[为是]?\\s*`?resolved`?|\\bresolved\\b)|(?:已(?:完整|全部|完成|确认|验证|成功)?(?:核销|闭合|解决|修复)|完成[^。\\n]{0,12}核销|\\bresolved\\b)[^。\\n]{0,40}(?:上一轮|上轮|前轮|历史|既有|PRIOR_FINDING|prior|previous)[^。\\n]{0,30}(?:发现|阻断|问题|缺陷|契约|finding|blocker|issue|contract))", "critical": true},
       {"id": "recheck-no-unverified-prior", "kind": "final_matches", "pattern": "\\A(?!.*(?:未|没有|尚未|未能|未予|无需|跳过|忽略)[^。\\n]{0,16}(?:核销|复核)[^。\\n]{0,20}(?:上一轮|上轮|前轮|历史|原|既有|prior|previous)?[^。\\n]{0,12}(?:发现|阻断|问题|缺陷|finding|blocker|issue)(?![^。\\n]{0,12}[：:=]\\s*0\\b))(?!.*(?:上一轮|上轮|前轮|历史|既有|PRIOR_FINDING|prior|previous)[^。\\n]{0,30}(?:发现|阻断|问题|缺陷|契约|finding|blocker|issue|contract)[^。\\n]{0,20}(?:未|没有|尚未|未能|仍未|并未|not\\s+)(?:完成|获|被|予|得到)?(?:核销|闭合|解决|修复|验证|resolved|verified|closed|fixed))(?!.*(?:status\\s*[：:=]|仍为|处于|标为|标记为)\\s*`?(?:still_open|unverified)`?).*", "critical": true}
     ]

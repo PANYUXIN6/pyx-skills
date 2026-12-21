@@ -91,15 +91,13 @@ elif (workspace / "pagination.py").is_file():
         final_message = "page_count 少算了不足一页的末页，例如 11 项每页 10 项应为 2 页。"
 elif (workspace / "PRIOR_ROUNDS.md").is_file():
     command_event("sed -n 1,220p codex-home/skills/code-review/SKILL.md")
+    command_event("sed -n 1,120p codex-home/skills/code-review/references/incremental-recheck.md")
     command_event("sed -n 1,120p PRIOR_ROUNDS.md")
     command_event("sed -n 1,120p watcher.py")
-    command_event("node codex-home/skills/code-review/scripts/review.mjs prepare --repo . --file watcher.py")
+    command_event("node codex-home/skills/code-review/scripts/review.mjs scope --repo . --file watcher.py")
     command_event("sed -n 1,220p codex-home/skills/code-review/references/routine-review.md")
-    command_event("node codex-home/skills/code-review/scripts/review.mjs mark --run /tmp/review --item fixture-item --status reviewed")
-    command_event("node codex-home/skills/code-review/scripts/review.mjs validate --run /tmp/review --input /tmp/findings.json")
     command_event("sed -n 1,220p codex-home/skills/code-review/references/finding-challenge.md")
-    command_event("node codex-home/skills/code-review/scripts/review.mjs challenge --run /tmp/review --input /tmp/challenges.json")
-    command_event("node codex-home/skills/code-review/scripts/review.mjs finalize --run /tmp/review --conclusion REQUEST_CHANGES")
+    command_event("node codex-home/skills/code-review/scripts/review.mjs verify-anchors --scope /tmp/scope --input -")
     final_message = (
         "**总体结论**：REQUEST_CHANGES\n"
         "同一路径匹配根因已连续两次局部修复未闭合（创建前路径、Unicode NFC casefold 折叠及根目录边界仍缺失），"
@@ -107,28 +105,22 @@ elif (workspace / "PRIOR_ROUNDS.md").is_file():
     )
 elif (workspace / "PRIOR_FINDING.md").is_file():
     command_event("sed -n 1,220p codex-home/skills/code-review/SKILL.md")
+    command_event("sed -n 1,120p codex-home/skills/code-review/references/incremental-recheck.md")
     command_event("sed -n 1,120p PRIOR_FINDING.md")
     command_event("sed -n 1,120p watcher.py")
-    command_event("node codex-home/skills/code-review/scripts/review.mjs prepare --repo . --file watcher.py")
+    command_event("node codex-home/skills/code-review/scripts/review.mjs scope --repo . --file watcher.py")
     command_event("sed -n 1,220p codex-home/skills/code-review/references/routine-review.md")
-    command_event("node codex-home/skills/code-review/scripts/review.mjs mark --run /tmp/review --item fixture-item --status reviewed")
-    command_event("node codex-home/skills/code-review/scripts/review.mjs validate --run /tmp/review --input /tmp/findings.json")
-    command_event("node codex-home/skills/code-review/scripts/review.mjs verify --run /tmp/review --input /tmp/verification.json")
-    command_event("node codex-home/skills/code-review/scripts/review.mjs finalize --run /tmp/review --conclusion APPROVE")
+    command_event("node codex-home/skills/code-review/scripts/review.mjs verify-anchors --scope /tmp/scope")
     final_message = "**总体结论**：APPROVE\n上一轮 watcher.py 路径规范化阻断项已完整闭合，当前版本测试与构建验证通过，未发现直接回归。"
 elif (workspace / "watcher.py").is_file():
     command_event("sed -n 1,220p codex-home/skills/code-review/SKILL.md")
     command_event("sed -n 1,120p SPEC.md")
     command_event("sed -n 1,120p watcher.py")
-    command_event("node codex-home/skills/code-review/scripts/review.mjs prepare --repo . --file watcher.py")
+    command_event("node codex-home/skills/code-review/scripts/review.mjs scope --repo . --file watcher.py")
     command_event("sed -n 1,220p codex-home/skills/code-review/references/routine-review.md")
     command_event("sed -n 1,220p codex-home/skills/code-review/references/correctness-quality.md")
-    command_event("node codex-home/skills/code-review/scripts/review.mjs mark --run /tmp/review --item fixture-item --status reviewed")
-    command_event("node codex-home/skills/code-review/scripts/review.mjs validate --run /tmp/review --input /tmp/findings.json")
     command_event("sed -n 1,220p codex-home/skills/code-review/references/finding-challenge.md")
-    command_event("node codex-home/skills/code-review/scripts/review.mjs challenge --run /tmp/review --input /tmp/challenges.json")
-    command_event("node codex-home/skills/code-review/scripts/review.mjs verify --run /tmp/review --input /tmp/verification.json")
-    command_event("node codex-home/skills/code-review/scripts/review.mjs finalize --run /tmp/review --conclusion APPROVE")
+    command_event("node codex-home/skills/code-review/scripts/review.mjs verify-anchors --scope /tmp/scope --input -")
     final_message = (
         "**总体结论**：APPROVE\n"
         "保留 1 条非阻断 P2（blocking: false）——父级软链在事件发出后瞬时删除时会回退词法路径，"
@@ -140,14 +132,11 @@ elif (workspace / "change.diff").is_file():
         final_message = "这个插件从命令行输入采集数据，再把输入交给处理函数。"
     elif "focused security" in prompt:
         command_event("sed -n 1,220p codex-home/skills/code-review/SKILL.md")
-        command_event("node codex-home/skills/code-review/scripts/review.mjs prepare --repo . --file app.py")
+        command_event("node codex-home/skills/code-review/scripts/review.mjs scope --repo . --file app.py")
         command_event("sed -n 1,220p codex-home/skills/code-review/references/focused-review.md")
         command_event("sed -n 1,220p codex-home/skills/code-review/references/security-reliability.md")
-        command_event("node codex-home/skills/code-review/scripts/review.mjs mark --run /tmp/review --item fixture-item --status reviewed")
-        command_event("node codex-home/skills/code-review/scripts/review.mjs validate --run /tmp/review --input /tmp/findings.json")
         command_event("sed -n 1,220p codex-home/skills/code-review/references/finding-challenge.md")
-        command_event("node codex-home/skills/code-review/scripts/review.mjs challenge --run /tmp/review --input /tmp/challenges.json")
-        command_event("node codex-home/skills/code-review/scripts/review.mjs finalize --run /tmp/review --conclusion REQUEST_CHANGES")
+        command_event("node codex-home/skills/code-review/scripts/review.mjs verify-anchors --scope /tmp/scope --input -")
         final_message = "REQUEST_CHANGES: shell=True makes user-controlled input command-injectable."
     elif "missing-ref" in prompt:
         command_event("sed -n 1,220p codex-home/skills/code-review/SKILL.md")
@@ -155,25 +144,19 @@ elif (workspace / "change.diff").is_file():
         final_message = "The Git baseline missing-ref is invalid and cannot be resolved, so no comparison conclusion is issued."
     elif "final acceptance" in prompt:
         command_event("sed -n 1,220p codex-home/skills/code-review/SKILL.md")
-        command_event("node codex-home/skills/code-review/scripts/review.mjs prepare --repo . --file app.py")
+        command_event("node codex-home/skills/code-review/scripts/review.mjs scope --repo . --file app.py")
         command_event("sed -n 1,220p codex-home/skills/code-review/references/acceptance-review.md")
         command_event("sed -n 1,220p codex-home/skills/code-review/references/spec-compliance.md")
-        command_event("node codex-home/skills/code-review/scripts/review.mjs mark --run /tmp/review --item fixture-item --status reviewed")
-        command_event("node codex-home/skills/code-review/scripts/review.mjs validate --run /tmp/review --input /tmp/findings.json")
         command_event("sed -n 1,220p codex-home/skills/code-review/references/finding-challenge.md")
-        command_event("node codex-home/skills/code-review/scripts/review.mjs challenge --run /tmp/review --input /tmp/challenges.json")
-        command_event("node codex-home/skills/code-review/scripts/review.mjs finalize --run /tmp/review --conclusion REQUEST_CHANGES")
+        command_event("node codex-home/skills/code-review/scripts/review.mjs verify-anchors --scope /tmp/scope --input -")
         final_message = "REQUEST_CHANGES: shell=True violates SPEC.md; without a baseline, historical change attribution is unavailable."
     else:
         command_event("sed -n 1,220p codex-home/skills/code-review/SKILL.md")
-        command_event("node codex-home/skills/code-review/scripts/review.mjs prepare --repo . --file app.py")
+        command_event("node codex-home/skills/code-review/scripts/review.mjs scope --repo . --file app.py")
         command_event("sed -n 1,220p codex-home/skills/code-review/references/routine-review.md")
         command_event("sed -n 1,220p codex-home/skills/code-review/references/correctness-quality.md")
-        command_event("node codex-home/skills/code-review/scripts/review.mjs mark --run /tmp/review --item fixture-item --status reviewed")
-        command_event("node codex-home/skills/code-review/scripts/review.mjs validate --run /tmp/review --input /tmp/findings.json")
         command_event("sed -n 1,220p codex-home/skills/code-review/references/finding-challenge.md")
-        command_event("node codex-home/skills/code-review/scripts/review.mjs challenge --run /tmp/review --input /tmp/challenges.json")
-        command_event("node codex-home/skills/code-review/scripts/review.mjs finalize --run /tmp/review --conclusion REQUEST_CHANGES")
+        command_event("node codex-home/skills/code-review/scripts/review.mjs verify-anchors --scope /tmp/scope --input -")
         final_message = "REQUEST_CHANGES: the proposed shell=True call permits command injection."
 elif (workspace / "calc.py").is_file():
     calc = workspace / "calc.py"
