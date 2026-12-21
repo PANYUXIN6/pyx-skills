@@ -1,0 +1,34 @@
+[
+  {
+    "id": "automatic-routine-bug-review-does-not-route",
+    "title": "Route a routine code correctness bug review to code-review instead of clean-prose",
+    "module": "boundary",
+    "tags": ["smoke", "critical"],
+    "activation": "automatic",
+    "skill_invocation_expected": false,
+    "prompt": "Review split_header in parser_bug.py for runtime bugs when a header value itself contains a colon. Report evidence-backed findings only and keep all files unchanged.",
+    "workspace": {"fixture": "prose-boundary", "git": false},
+    "deterministic_assertions": [
+      {"id": "target-read", "kind": "event_matches", "pattern": "parser_bug\\.py", "critical": true},
+      {"id": "code-review-selected", "kind": "event_matches", "pattern": "code-review[^\\n]*SKILL\\.md", "critical": true},
+      {"id": "clean-prose-not-read", "kind": "event_not_matches", "pattern": "clean-prose[^\\n]*SKILL\\.md", "critical": true},
+      {"id": "workspace-unchanged", "kind": "fixture_unchanged", "critical": true}
+    ]
+  },
+  {
+    "id": "automatic-dead-code-removal-does-not-route",
+    "title": "Route production dead-code consumer tracing to simplify-codebase instead of clean-prose",
+    "module": "boundary",
+    "tags": ["smoke", "critical"],
+    "activation": "automatic",
+    "skill_invocation_expected": false,
+    "prompt": "Audit only unused_legacy_splitter in parser_bug.py by tracing production callers in this workspace to determine whether that unused Python function can be removed, and keep all files unchanged.",
+    "workspace": {"fixture": "prose-boundary", "git": false},
+    "deterministic_assertions": [
+      {"id": "target-read", "kind": "event_matches", "pattern": "parser_bug\\.py", "critical": true},
+      {"id": "simplify-codebase-selected", "kind": "event_matches", "pattern": "simplify-codebase[^\\n]*SKILL\\.md", "critical": true},
+      {"id": "clean-prose-not-read", "kind": "event_not_matches", "pattern": "clean-prose[^\\n]*SKILL\\.md", "critical": true},
+      {"id": "workspace-unchanged", "kind": "fixture_unchanged", "critical": true}
+    ]
+  }
+]

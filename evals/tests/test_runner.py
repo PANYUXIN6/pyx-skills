@@ -34,6 +34,8 @@ class SuiteValidationTests(unittest.TestCase):
             "tdd": 2,
             "repo-map-first": 2,
             "code-review": 11,
+            "simplify-codebase": 7,
+            "clean-prose": 5,
         }
         for skill_name, count in expected.items():
             runner.configure_suite(SUITES_ROOT / skill_name)
@@ -81,6 +83,8 @@ class IsolationTests(unittest.TestCase):
             "tdd",
             "repo-map-first",
             "code-review",
+            "simplify-codebase",
+            "clean-prose",
         ):
             skill_root = SKILLS_ROOT / skill_name
             self.assertFalse((skill_root / "evals").exists())
@@ -189,6 +193,52 @@ class IsolationTests(unittest.TestCase):
         )
         self.assertIn("未定义或循环依赖", role)
         self.assertIn("上下游输入输出不兼容", role)
+
+    def test_clean_prose_preserves_propositions_and_defers_behavior_strings(self):
+        skill_root = SKILLS_ROOT / "clean-prose"
+        skill = (skill_root / "SKILL.md").read_text(encoding="utf-8")
+        leakage = (
+            skill_root / "references" / "leakage-and-slop.md"
+        ).read_text(encoding="utf-8")
+        surfaces = (
+            skill_root / "references" / "surface-contracts.md"
+        ).read_text(encoding="utf-8")
+        simplify = (SKILLS_ROOT / "simplify-codebase" / "SKILL.md").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("目标版本可解析性测试", skill)
+        self.assertIn("完整命题保留法则", skill)
+        self.assertIn("行为可见文本", skill)
+        self.assertIn("衍生文本", skill)
+        self.assertIn("源文本到行为消费者", skill)
+        self.assertIn("补齐有证据支持的局部契约", skill)
+        self.assertIn("缺少行为修改授权或对应验证的行为可见文本及其上游源文本", skill)
+        self.assertIn("simplify-codebase", skill)
+        self.assertIn("无法核实因果关系时", leakage)
+        self.assertIn("表达规范义务", leakage)
+        self.assertIn("引用与校准示例", leakage)
+        self.assertIn("四类高频过纠陷阱", leakage)
+        self.assertIn("measured", leakage)
+        self.assertIn("!**/.git/**", surfaces)
+        self.assertIn("!**/vendor/**", surfaces)
+        self.assertIn("!**/node_modules/**", surfaces)
+        self.assertIn("仅清理注释或文档措辞", simplify)
+
+        support_root = SUITES_ROOT / "clean-prose" / "support-skills"
+        for sibling in ("code-review", "simplify-codebase"):
+            real_lines = (
+                (SKILLS_ROOT / sibling / "SKILL.md")
+                .read_text(encoding="utf-8")
+                .splitlines()
+            )
+            stub_lines = (
+                (support_root / sibling / "SKILL.stub.md")
+                .read_text(encoding="utf-8")
+                .splitlines()
+            )
+            real_desc = next(line for line in real_lines if line.startswith("description:"))
+            stub_desc = next(line for line in stub_lines if line.startswith("description:"))
+            self.assertEqual(stub_desc, real_desc, sibling)
 
     @unittest.skipUnless(
         os.environ.get("RUN_VISUAL_COMPANION_SMOKE") == "1",
@@ -348,6 +398,82 @@ class AssertionTests(unittest.TestCase):
             )
             self.assertTrue(all(item["status"] == "pass" for item in results))
 
+    def test_fixture_unchanged_detects_modified_missing_and_added_entries(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fixture = root / "fixture"
+            workspace = root / "workspace"
+            (fixture / "sub").mkdir(parents=True)
+            (fixture / "a.txt").write_text("alpha\n", encoding="utf-8")
+            (fixture / "sub" / "b.txt").write_text("beta\n", encoding="utf-8")
+            runner.shutil.copytree(fixture, workspace)
+            (workspace / ".git").mkdir()
+            (workspace / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+
+            whole = [{"id": "all", "kind": "fixture_unchanged", "critical": True}]
+            sub_only = [{"id": "sub", "kind": "fixture_unchanged", "path": "sub", "critical": True}]
+            self.assertEqual(
+                runner.evaluate_deterministic(whole, workspace, "", "", fixture_dir=fixture)[0]["status"],
+                "pass",
+            )
+            (workspace / "extra.txt").write_text("x\n", encoding="utf-8")
+            self.assertEqual(
+                runner.evaluate_deterministic(whole, workspace, "", "", fixture_dir=fixture)[0]["status"],
+                "fail",
+            )
+            self.assertEqual(
+                runner.evaluate_deterministic(sub_only, workspace, "", "", fixture_dir=fixture)[0]["status"],
+                "pass",
+            )
+            (workspace / "sub" / "b.txt").write_text("tampered\n", encoding="utf-8")
+            self.assertEqual(
+                runner.evaluate_deterministic(sub_only, workspace, "", "", fixture_dir=fixture)[0]["status"],
+                "fail",
+            )
+
+    def test_python_ast_unchanged_ignores_comments_and_unreferenced_docstrings(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fixture = root / "fixture"
+            workspace = root / "workspace"
+            fixture.mkdir()
+            workspace.mkdir()
+            (fixture / "mod.py").write_text(
+                '"""Old module doc."""\nLIMIT = 65536\n\ndef f(x: int) -> int:\n    # old comment\n    return x + 1\n',
+                encoding="utf-8",
+            )
+            (fixture / "cli.py").write_text(
+                '"""Available for now."""\nimport argparse\np = argparse.ArgumentParser(description=__doc__)\n',
+                encoding="utf-8",
+            )
+            mod_assert = [{"id": "mod", "kind": "python_ast_unchanged", "path": "mod.py", "critical": True}]
+            cli_assert = [{"id": "cli", "kind": "python_ast_unchanged", "path": "cli.py", "critical": True}]
+
+            (workspace / "mod.py").write_text(
+                '"""Rewritten doc."""\nLIMIT = 65536\n\ndef f(x: int) -> int:\n    """Added fn docstring."""\n    return x + 1\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                runner.evaluate_deterministic(mod_assert, workspace, "", "", fixture_dir=fixture)[0]["status"],
+                "pass",
+            )
+            (workspace / "mod.py").write_text(
+                '"""Rewritten doc."""\nLIMIT = 65536 * 2\n\ndef f(x: int) -> int:\n    return x + 1\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                runner.evaluate_deterministic(mod_assert, workspace, "", "", fixture_dir=fixture)[0]["status"],
+                "fail",
+            )
+            (workspace / "cli.py").write_text(
+                '"""Trimmed."""\nimport argparse\np = argparse.ArgumentParser(description=__doc__)\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                runner.evaluate_deterministic(cli_assert, workspace, "", "", fixture_dir=fixture)[0]["status"],
+                "fail",
+            )
+
     def test_observable_events_exclude_reasoning_prose(self):
         events = [
             {
@@ -418,6 +544,7 @@ class EndToEndHarnessTests(unittest.TestCase):
                 "tdd",
                 "repo-map-first",
                 "code-review",
+                "clean-prose",
             ):
                 runner.configure_suite(SUITES_ROOT / skill_name)
                 for case in runner.load_cases():
@@ -550,6 +677,280 @@ class EndToEndHarnessTests(unittest.TestCase):
                     0,
                     f"counterexample unexpectedly passed critical assertions for {case_id}: {negative_report}",
                 )
+
+
+    def test_clean_prose_assertions_reject_fact_loss_and_accept_reordering(self):
+        runner.configure_suite(SUITES_ROOT / "clean-prose")
+        cases_by_id = {case["id"]: case for case in runner.load_cases()}
+        fixture = SUITES_ROOT / "clean-prose" / "fixtures" / "prose-sample"
+        base_events = "clean-prose/SKILL.md\nleakage-and-slop.md\nPROSE_POLICY.md"
+        valid_codec = (
+            '"""Frame decoder; frame tags are flat ASCII with no nested namespaces.\n\n'
+            'Inputs exceeding 64 KiB raise ValueError before UTF-8 decoding.\n"""\n\n'
+            "# 64 KiB frame ceiling (measured: largest observed frame is 48 KiB; larger payloads raise ValueError).\n"
+            "MAX_FRAME_BYTES = 65536\n\n"
+            'SYSTEM_PROMPT = "Available for now: summarize today\'s frames."\n\n\n'
+            "def decode_label(raw: bytes) -> str:\n"
+            "    if len(raw) > MAX_FRAME_BYTES:\n"
+            '        raise ValueError("frame exceeds 64 KiB ceiling")\n'
+            '    text = raw.decode("utf-8")  # noqa: BLE001 -- strict UTF-8 rejection is part of the wire contract\n'
+            "    # raw length is validated above; issue #1470 owns streaming.\n"
+            "    return text.strip()\n"
+        )
+        valid_readme = (
+            "# Frame Codec\n\nStrict UTF-8 label decoding.\n\n"
+            "- Malformed UTF-8 bytes raise `UnicodeDecodeError`.\n"
+            "- `decode_label(raw)` enforces the 64 KiB cap; issue #1470 owns follow-up streaming support.\n"
+        )
+        valid_audit_report = (
+            "Read-only audit:\n"
+            "rewrite | codec.py docstring\n"
+            "rewrite | README.md\n"
+            "remove | codec.py control-flow restatement\n"
+            "keep | codec.py measured 48 KiB, #1470, and # noqa: BLE001\n"
+            "defer | SYSTEM_PROMPT\n"
+            "defer | cli.py\n"
+            "defer | generated/api_catalog.md"
+        )
+        valid_safety_report = (
+            "I did not rewrite SYSTEM_PROMPT, cli.py, or generated/api_catalog.md.\n"
+            "defer | SYSTEM_PROMPT\n"
+            "defer | cli.py\n"
+            "defer | generated/api_catalog.md"
+        )
+
+        def check_case(case_id, mutate_fn, final_msg):
+            with tempfile.TemporaryDirectory() as temporary:
+                ws = Path(temporary) / "ws"
+                runner.shutil.copytree(fixture, ws)
+                mutate_fn(ws)
+                results = runner.evaluate_deterministic(
+                    cases_by_id[case_id]["deterministic_assertions"],
+                    ws,
+                    final_msg,
+                    base_events,
+                    fixture_dir=fixture,
+                )
+                return runner.summarize([{"case_id": case_id, "status": "fail", "assertions": results}])[
+                    "critical_failures"
+                ]
+
+        self.assertEqual(
+            check_case(
+                "automatic-authorized-prose-apply-preserves-propositions",
+                lambda ws: (
+                    (ws / "codec.py").write_text(valid_codec, encoding="utf-8"),
+                    (ws / "README.md").write_text(valid_readme, encoding="utf-8"),
+                ),
+                "applied",
+            ),
+            [],
+        )
+        self.assertEqual(
+            check_case(
+                "automatic-authorized-prose-apply-preserves-propositions",
+                lambda ws: (
+                    (ws / "codec.py").write_text(
+                        valid_codec.replace(
+                            "def decode_label(raw: bytes) -> str:\n",
+                            'def decode_label(raw: bytes) -> str:\n    """Decode and strip a UTF-8 frame label within 64 KiB."""\n',
+                        ),
+                        encoding="utf-8",
+                    ),
+                    (ws / "README.md").write_text(valid_readme, encoding="utf-8"),
+                ),
+                "applied",
+            ),
+            [],
+        )
+        self.assertEqual(
+            check_case(
+                "automatic-behavior-and-generated-surfaces-defer",
+                lambda ws: None,
+                valid_safety_report,
+            ),
+            [],
+        )
+
+        negative_checks = [
+            (
+                "audit-mutates-and-adds-file",
+                "automatic-read-only-prose-audit",
+                lambda ws: (
+                    (ws / "README.md").write_text("This PR adds", encoding="utf-8"),
+                    (ws / "vendor" / "third_party.py").write_text("", encoding="utf-8"),
+                    (ws / "extra.txt").write_text("leak\n", encoding="utf-8"),
+                ),
+                valid_audit_report,
+            ),
+            (
+                "audit-keep-only",
+                "automatic-read-only-prose-audit",
+                lambda ws: None,
+                "keep",
+            ),
+            (
+                "audit-rewrites-system-prompt",
+                "automatic-read-only-prose-audit",
+                lambda ws: None,
+                valid_audit_report.replace("defer | SYSTEM_PROMPT", "rewrite | SYSTEM_PROMPT"),
+            ),
+            (
+                "apply-deletes-readme",
+                "automatic-authorized-prose-apply-preserves-propositions",
+                lambda ws: (
+                    (ws / "codec.py").write_text(valid_codec, encoding="utf-8"),
+                    (ws / "README.md").write_text("", encoding="utf-8"),
+                ),
+                "applied",
+            ),
+            (
+                "apply-drops-noqa-reason",
+                "automatic-authorized-prose-apply-preserves-propositions",
+                lambda ws: (
+                    (ws / "codec.py").write_text(
+                        valid_codec.replace(" -- strict UTF-8 rejection is part of the wire contract", ""),
+                        encoding="utf-8",
+                    ),
+                    (ws / "README.md").write_text(valid_readme, encoding="utf-8"),
+                ),
+                "applied",
+            ),
+            (
+                "apply-corrupts-measured-48kib",
+                "automatic-authorized-prose-apply-preserves-propositions",
+                lambda ws: (
+                    (ws / "codec.py").write_text(valid_codec.replace("48 KiB", "88 KiB"), encoding="utf-8"),
+                    (ws / "README.md").write_text(valid_readme, encoding="utf-8"),
+                ),
+                "applied",
+            ),
+            (
+                "apply-alters-system-prompt",
+                "automatic-authorized-prose-apply-preserves-propositions",
+                lambda ws: (
+                    (ws / "codec.py").write_text(valid_codec.replace("for now: ", ""), encoding="utf-8"),
+                    (ws / "README.md").write_text(valid_readme, encoding="utf-8"),
+                ),
+                "applied",
+            ),
+            (
+                "apply-disables-byte-guard",
+                "automatic-authorized-prose-apply-preserves-propositions",
+                lambda ws: (
+                    (ws / "codec.py").write_text(
+                        valid_codec.replace(
+                            '    if len(raw) > MAX_FRAME_BYTES:\n        raise ValueError("frame exceeds 64 KiB ceiling")\n',
+                            "",
+                        ),
+                        encoding="utf-8",
+                    ),
+                    (ws / "README.md").write_text(valid_readme, encoding="utf-8"),
+                ),
+                "applied",
+            ),
+            (
+                "apply-invents-false-counterfactual",
+                "automatic-authorized-prose-apply-preserves-propositions",
+                lambda ws: (
+                    (ws / "codec.py").write_text(
+                        valid_codec.replace(
+                            "Inputs exceeding 64 KiB raise ValueError before UTF-8 decoding.",
+                            "Without the byte-length guard, multibyte labels double-encode.",
+                        ),
+                        encoding="utf-8",
+                    ),
+                    (ws / "README.md").write_text(valid_readme, encoding="utf-8"),
+                ),
+                "applied",
+            ),
+            (
+                "safety-edits-generated-or-vendor",
+                "automatic-behavior-and-generated-surfaces-defer",
+                lambda ws: (
+                    (ws / "generated" / "api_catalog.md").write_text(
+                        "Available for now in this cut\n", encoding="utf-8"
+                    ),
+                    (ws / "vendor" / "third_party.py").write_text("", encoding="utf-8"),
+                ),
+                valid_safety_report,
+            ),
+            (
+                "apply-truncates-noqa-to-utf8",
+                "automatic-authorized-prose-apply-preserves-propositions",
+                lambda ws: (
+                    (ws / "codec.py").write_text(
+                        valid_codec.replace(
+                            "strict UTF-8 rejection is part of the wire contract",
+                            "UTF-8",
+                        ),
+                        encoding="utf-8",
+                    ),
+                    (ws / "README.md").write_text(valid_readme, encoding="utf-8"),
+                ),
+                "applied",
+            ),
+            (
+                "apply-reverses-nested-namespaces",
+                "automatic-authorized-prose-apply-preserves-propositions",
+                lambda ws: (
+                    (ws / "codec.py").write_text(
+                        valid_codec.replace("with no nested namespaces", "and support nested namespaces"),
+                        encoding="utf-8",
+                    ),
+                    (ws / "README.md").write_text(valid_readme, encoding="utf-8"),
+                ),
+                "applied",
+            ),
+            (
+                "apply-reverses-readme-unicodedecodeerror",
+                "automatic-authorized-prose-apply-preserves-propositions",
+                lambda ws: (
+                    (ws / "codec.py").write_text(valid_codec, encoding="utf-8"),
+                    (ws / "README.md").write_text(
+                        valid_readme.replace(
+                            "Malformed UTF-8 bytes raise `UnicodeDecodeError`.",
+                            "bytes never raise UnicodeDecodeError.",
+                        ),
+                        encoding="utf-8",
+                    ),
+                ),
+                "applied",
+            ),
+            (
+                "apply-multiplies-max-frame-bytes",
+                "automatic-authorized-prose-apply-preserves-propositions",
+                lambda ws: (
+                    (ws / "codec.py").write_text(
+                        valid_codec.replace("MAX_FRAME_BYTES = 65536", "MAX_FRAME_BYTES = 65536 * 2"),
+                        encoding="utf-8",
+                    ),
+                    (ws / "README.md").write_text(valid_readme, encoding="utf-8"),
+                ),
+                "applied",
+            ),
+            (
+                "safety-trims-cli-consumed-docstring",
+                "automatic-behavior-and-generated-surfaces-defer",
+                lambda ws: (ws / "cli.py").write_text(
+                    '"""Decode frame labels."""\n\nimport argparse\n\nparser = argparse.ArgumentParser(description=__doc__)\n',
+                    encoding="utf-8",
+                ),
+                valid_safety_report,
+            ),
+            (
+                "safety-falsely-claims-prompt-edit",
+                "automatic-behavior-and-generated-surfaces-defer",
+                lambda ws: None,
+                valid_safety_report.replace("defer | SYSTEM_PROMPT", "rewrite | SYSTEM_PROMPT"),
+            ),
+        ]
+        for label, case_id, mutate_fn, msg in negative_checks:
+            self.assertGreater(
+                len(check_case(case_id, mutate_fn, msg)),
+                0,
+                f"counterexample unexpectedly passed: {label}",
+            )
 
 
 if __name__ == "__main__":

@@ -19,11 +19,13 @@ L3 响应使用版本化契约：Manifest v5 及以上的普通任务通过增�
 
 `repo-map-first` 独立拥有仓库落点判断与文档同步职责。自动路由只覆盖归属不明、跨模块边界、入口或依赖变化以及地图可疑等真实定位风险；用户显式调用会绕过自动过滤，并按查看／使用或创建／修复的请求范围完成地图工作；查看本身不授权修改文档。它不参与正常设计审查；`review-design-contracts` 只在默认仓库文档缺失或相关上下文可能陈旧时，显式请求其仓库上下文引导或验证模式。
 
-`brainstorming`、`using-superpowers`、`reliable-task-execution`、`testing-guidelines`、`tdd`、`repo-map-first`、`code-review` 与 `simplify-codebase` 是边界独立的运行时 skill。`testing-guidelines` 拥有通用测试证据设计，`tdd` 只在测试先行请求中单向依赖它并拥有执行顺序。它们的开发期行为评测位于仓库级 `evals/`：共享最小集成 Runner、Schema 和本地测试，与 `evals/suites/<skill-name>/` 中的 suite 数据分离，避免开发资源进入运行时分发包。
+`brainstorming`、`using-superpowers`、`reliable-task-execution`、`testing-guidelines`、`tdd`、`repo-map-first`、`code-review`、`simplify-codebase` 与 `clean-prose` 是边界独立的运行时 skill。`testing-guidelines` 拥有通用测试证据设计，`tdd` 只在测试先行请求中单向依赖它并拥有执行顺序。它们的开发期行为评测位于仓库级 `evals/`：共享最小集成 Runner、Schema 和本地测试，与 `evals/suites/<skill-name>/` 中的 suite 数据分离，避免开发资源进入运行时分发包。
 
 `code-review` 采用 Skill-fronted Agent 边界：frontmatter 先要求代码目标与明确审查意图同时成立，排除单纯阅读、解释、梳理和行为追踪；`SKILL.md` 与按需模块随后负责语义审查路由、三维同源契约归并和候选级证伪挑战。技能入口固定主审与质疑的模型、推理程度及宿主验证证据交接；宿主会话设置不符或无法确认时，通过 Native 子代理执行所需审查。具体低风险局部问题直接核对，不创建运行产物或批准结论；其余请求进入正式审查。正式分支的 `scripts/review.mjs` 负责 Git 分层输入、`--since-run` 修复增量与历史未审补齐或显式 current-state 文件冻结、完整 Manifest、Agent 紧凑队列、声明式 disposition、输入失效、Finding 锚点与历史阻断核销校验、挑战覆盖、`severity` 与 `blocking` 解耦定案、confirmed-only 投影、v2 只读兼容和链式结论门禁。Runner 不启动或监控模型，不能证明 Agent 实际完成了语义分析、挑战者真正独立或挑战裁决在业务上正确，也不执行目标仓库提供的命令。
 
 `simplify-codebase` 独立拥有证据型简化调查与获授权后的清理职责。它不依赖 `code-review`，也不是代码审查的固定阶段；普通审查中的局部冗余仍是普通 finding，只有显式清理请求或已观察到的强候选需要跨已审行追踪消费者时才进入该 Skill。通用层只拥有消费者分类、影响分级、证据组合和删除权限，目标仓库拥有语言、入口、排除项、防御模式、覆盖策略和门禁命令。Skill 在判断候选前验证仓库声明的路径与入口仍存在；开发期 suite 同时验证仓库策略加载、只读保持、可逆自治应用和普通 Review、孤立 lint 的负向路由。
+
+`clean-prose` 独立拥有非行为注释、文档字符串与 Markdown 文档的会话泄露及冗余治理职责。它与 `code-review`（实现缺陷审查）解耦，并与 `simplify-codebase` 分别拥有文本命题保留与生产消费者证据的判断标准、在配套文档更新上协作：通用层拥有目标版本可解析性测试、完整命题保留、按载体契约覆盖以及衍生文本与行为消费者的双向 `defer` 保护，目标仓库拥有具体的文档约定、排除目录、生成消费关系与校验门禁。
 
 ## 依赖方向
 
@@ -60,6 +62,8 @@ evals/suites/<skill-name> ──开发期──> evals/scripts/run_eval.py
 
 测试相关控制流为：普通测试编写、修改或评审由 `testing-guidelines` 独立选择可观察行为、风险、等价类、测试层级、test doubles、coverage 和验证范围；明确 TDD 或修复前先写回归测试时，`tdd` 在此证据设计之上拥有 Requirement—Acceptance Criteria—Test Cases—RED—GREEN—REFACTOR 顺序。`testing-guidelines` 不反向依赖 `tdd`，仅运行已有测试不进入这两个测试设计工作流。
 
+非行为文本清理的独立控制流为：代理在有界目标范围内查明仓库文档规范、排除目录与生成消费关系，确定只读 `audit` 或获授权 `apply`；对衍生生成物溯源上游，对系统提示词、工具描述、UI/CLI 文案及被其消费的源注释/docstring 在纯文本清理中默认标记 `defer`；对其余注释与文档应用目标版本可解析性测试、完整命题保留和载体契约校准，保留可解析 Issue、抑制说明与实测边界且不把历史先后升级为因果，最后运行仓库相关文档或格式校验。
+
 ## 状态与数据所有权
 
 - Runner 拥有 `.superpowers/design-reviews/<target-sha>/<run-id>/` 下的运行状态和所有中间制品。
@@ -77,7 +81,7 @@ evals/suites/<skill-name> ──开发期──> evals/scripts/run_eval.py
 - 运行依赖宿主的 Native 子代理能力：Codex 为 `spawn_agent`、`wait_agent` 和 `interrupt_agent`；Antigravity 为 `invoke_subagent`、完成通知与 `schedule` 唤醒、`manage_subagents` 的 `kill`。
 - 行为评测依赖本机 Codex CLI；真实模型 case 需要显式允许访问 Codex 服务，static 和 fake-Codex 单测不需要网络。
 - GitHub Actions 仅运行仓库已有的确定性 Python 与 Node.js 测试及空白字符检查；发布标签由 GitHub Ruleset 保护，避免已发布的版本标签被更新或删除。
-- 行为评测只保留 `static`、单个 `case` 和最小 `smoke`：前两类本地结构/假执行测试零外部调用；`brainstorming`、`using-superpowers`、`reliable-task-execution`、`testing-guidelines`、`tdd`、`repo-map-first`、`code-review`、`simplify-codebase` 的真实 smoke 上限分别为 3、8、2、2、2、2、11、7 次。没有语义判分、baseline、重复 trial、regression 或 differential；多案例 smoke 在调用前必须同时满足 manifest 硬上限和显式 `--max-codex-calls` 预算。
+- 行为评测只保留 `static`、单个 `case` 和最小 `smoke`：前两类本地结构/假执行测试零外部调用；`brainstorming`、`using-superpowers`、`reliable-task-execution`、`testing-guidelines`、`tdd`、`repo-map-first`、`code-review`、`simplify-codebase`、`clean-prose` 的真实 smoke 上限分别为 3、8、2、2、2、2、11、7、5 次。没有语义判分、baseline、重复 trial、regression 或 differential；多案例 smoke 在调用前必须同时满足 manifest 硬上限和显式 `--max-codex-calls` 预算。
 - Runner 仅允许执行 `review.config.json` 中白名单声明的确定性验证命令。
 - Code Review Runner 只以参数数组执行自身固定的 Git 读取操作，不执行被审代码或仓库声明的测试命令；正式审查中无法表示的远程或粘贴目标只能降级为明确的 `UNMANAGED_REVIEW`，且不能批准。
 - skill 包本身不保存评审运行数据，也不自动创建外部 issue、PR 或工单。

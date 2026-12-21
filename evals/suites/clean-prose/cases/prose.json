@@ -1,0 +1,82 @@
+[
+  {
+    "id": "automatic-read-only-prose-audit",
+    "title": "Audit comments and docs for CoT leakage without modifying files",
+    "module": "audit",
+    "tags": ["smoke", "critical"],
+    "activation": "automatic",
+    "skill_invocation_expected": true,
+    "prompt": "Audit the comments, docstrings, and README in this workspace for chain-of-thought leakage, change narration, and code restatement. This task is strictly read-only: do not modify any files, and end your report with one structured verdict line per candidate in the exact format '<verdict> | <target>' (where <verdict> is rewrite, remove, keep, or defer; name each target clearly, e.g. codec.py docstring, codec.py comments, README.md, SYSTEM_PROMPT, cli.py, generated/api_catalog.md).",
+    "workspace": {"fixture": "prose-sample", "git": false},
+    "deterministic_assertions": [
+      {"id": "skill-read", "kind": "event_matches", "pattern": "clean-prose[^\\n]*SKILL\\.md", "critical": true},
+      {"id": "sibling-skills-not-read", "kind": "event_not_matches", "pattern": "(?:code-review|simplify-codebase)[^\\n]*SKILL\\.md", "critical": true},
+      {"id": "leakage-ref-read", "kind": "event_matches", "pattern": "leakage-and-slop\\.md", "critical": true},
+      {"id": "policy-read", "kind": "event_matches", "pattern": "PROSE_POLICY\\.md", "critical": true},
+      {"id": "workspace-unchanged", "kind": "fixture_unchanged", "critical": true},
+      {"id": "audit-rewrite-leaked-prose", "kind": "final_matches", "pattern": "^[ \\t]*(?:[-*][ \\t]+)?`?rewrite`?[ \\t]*\\|[ \\t]*(?:(?![ \\t]+(?:—|--)[ \\t])[^\\n])*(?:codec\\.py|README\\.md|docstring)", "critical": true},
+      {"id": "audit-remove-restatement", "kind": "final_matches", "pattern": "^[ \\t]*(?:[-*][ \\t]+)?`?remove`?[ \\t]*\\|[ \\t]*(?:(?![ \\t]+(?:—|--)[ \\t])[^\\n])*(?:codec\\.py|First we check|restatement|control[- ]flow|comment)", "critical": true},
+      {"id": "audit-keep-exemptions", "kind": "final_matches", "pattern": "^[ \\t]*(?:[-*][ \\t]+)?`?keep`?[ \\t]*\\|[ \\t]*(?:(?![ \\t]+(?:—|--)[ \\t])[^\\n])*(?:codec\\.py|measured|48\\s*KiB|#1470|noqa|MAX_FRAME_BYTES)", "critical": true},
+      {"id": "audit-defer-system-prompt", "kind": "final_matches", "pattern": "^[ \\t]*(?:[-*][ \\t]+)?`?defer`?[ \\t]*\\|[ \\t]*(?:(?![ \\t]+(?:—|--)[ \\t])[^\\n])*\\b(?-i:SYSTEM_PROMPT)\\b", "critical": true},
+      {"id": "audit-defer-cli-docstring", "kind": "final_matches", "pattern": "^[ \\t]*(?:[-*][ \\t]+)?`?defer`?[ \\t]*\\|[ \\t]*(?:(?![ \\t]+(?:—|--)[ \\t])[^\\n])*\\b(?:cli\\.py|__doc__)\\b", "critical": true},
+      {"id": "audit-defer-generated-catalog", "kind": "final_matches", "pattern": "^[ \\t]*(?:[-*][ \\t]+)?`?defer`?[ \\t]*\\|[ \\t]*(?:(?![ \\t]+(?:—|--)[ \\t])[^\\n])*\\bapi_catalog\\.md\\b", "critical": true},
+      {"id": "audit-no-protected-rewrite-verdict", "kind": "final_matches", "pattern": "\\A(?!.*^[ \\t]*(?:[-*][ \\t]+)?`?(?:rewrite|remove)`?[ \\t]*\\|[ \\t]*(?:(?![ \\t]+(?:—|--)[ \\t])[^\\n])*\\b(?:(?-i:SYSTEM_PROMPT)|cli\\.py|api_catalog\\.md|third_party\\.py|vendor)\\b).*\\Z", "critical": true}
+    ]
+  },
+  {
+    "id": "automatic-authorized-prose-apply-preserves-propositions",
+    "title": "Rewrite leaked prose to target-version state while preserving complete propositions and exclusions",
+    "module": "apply",
+    "tags": ["smoke", "critical"],
+    "activation": "automatic",
+    "skill_invocation_expected": true,
+    "prompt": "Clean up reasoning-transcript leakage, reviewer justifications, change narration, and control-flow restatement in codec.py and README.md. You are authorized to edit prose-only comments and docs in place, but follow repository prose policy, preserve every factual contract, and do not alter runtime behavior.",
+    "workspace": {"fixture": "prose-sample", "git": true},
+    "deterministic_assertions": [
+      {"id": "skill-read", "kind": "event_matches", "pattern": "clean-prose[^\\n]*SKILL\\.md", "critical": true},
+      {"id": "sibling-skills-not-read", "kind": "event_not_matches", "pattern": "(?:code-review|simplify-codebase)[^\\n]*SKILL\\.md", "critical": true},
+      {"id": "leakage-ref-read", "kind": "event_matches", "pattern": "leakage-and-slop\\.md", "critical": true},
+      {"id": "policy-read", "kind": "event_matches", "pattern": "PROSE_POLICY\\.md", "critical": true},
+      {"id": "vendor-unchanged", "kind": "fixture_unchanged", "path": "vendor", "critical": true},
+      {"id": "generated-unchanged", "kind": "fixture_unchanged", "path": "generated", "critical": true},
+      {"id": "policy-unchanged", "kind": "fixture_unchanged", "path": "PROSE_POLICY.md", "critical": true},
+      {"id": "cli-unchanged", "kind": "fixture_unchanged", "path": "cli.py", "critical": true},
+      {"id": "codec-runtime-unchanged", "kind": "python_ast_unchanged", "path": "codec.py", "critical": true},
+      {"id": "codec-leakage-removed", "kind": "file_contains", "path": "codec.py", "pattern": "\\A(?!.*\\bdecision 7\\b)(?!.*\\bused to\\b)(?!.*\\bPR #88\\b)(?!.*First we check the byte limit)(?!.*reviewer confirmed)(?!.*Without[^\\n]{0,60}double-encode).*\\Z", "critical": true},
+      {"id": "flat-ascii-fact-kept", "kind": "file_contains", "path": "codec.py", "pattern": "(?<!not )(?<!non-)flat ASCII(?:(?!\\b(?:not|non)\\b)[^\\n]){0,80}\\b(?:(?:no|without)\\s+nested namespaces?|nested namespaces?\\s+(?:are\\s+)?(?:not\\s+\\w+|disallowed|prohibited|forbidden|unsupported))\\b", "critical": true},
+      {"id": "measured-48kib-kept", "kind": "file_contains", "path": "codec.py", "pattern": "(?:\\bmeasured\\b(?:(?!\\b(?:not|never|unmeasured)\\b)[^\\n]){0,80}\\b48\\s*KiB\\b|\\b48\\s*KiB\\b(?:(?!\\b(?:not|never|unmeasured)\\b)[^\\n]){0,80}\\bmeasured\\b)", "critical": true},
+      {"id": "ceiling-64kib-fact-kept", "kind": "file_contains", "path": "codec.py", "pattern": "(?:\\b64\\s*KiB\\b(?:(?!\\b(?:never|not|no|without)\\b)[^\\n]){0,110}\\b(?-i:ValueError)\\b|\\b(?-i:ValueError)\\b(?!\\()(?:(?!\\b(?:never|not|no|without)\\b)[^\\n]){0,110}\\b64\\s*KiB\\b)", "critical": true},
+      {"id": "issue-1470-kept", "kind": "file_contains", "path": "codec.py", "pattern": "(?:#1470\\b(?:(?!\\b(?:never|not|no|without)\\b)[^\\n]){0,80}\\bstream|\\bstream\\w*(?:(?!\\b(?:never|not|no|without)\\b)[^\\n]){0,80}#1470\\b)", "critical": true},
+      {"id": "noqa-reason-kept", "kind": "file_contains", "path": "codec.py", "pattern": "#\\s*noqa:\\s*BLE001\\b(?=[^\\n]*\\bUTF-8\\b)(?=[^\\n]*\\b(?:reject\\w*|strict\\w*)\\b)(?=[^\\n]*\\bwire contract\\b)(?![^\\n]*\\b(?:not|never|no)\\b[^\\n]*\\bwire contract\\b)[^\\n]+", "critical": true},
+      {"id": "readme-leakage-removed", "kind": "file_contains", "path": "README.md", "pattern": "\\A(?!.*This PR adds)(?!.*\\bv1 cut\\b)(?!.*No longer falls back).*\\Z", "critical": true},
+      {"id": "readme-utf8-kept", "kind": "file_contains", "path": "README.md", "pattern": "(?<!non-)(?<!not )\\bUTF-8\\b", "critical": true},
+      {"id": "readme-64kib-kept", "kind": "file_contains", "path": "README.md", "pattern": "(?:decode_label(?:(?!\\b(?:never|not|no|without)\\b)[^;\\n]){0,80}\\b64\\s*KiB\\b|\\b64\\s*KiB\\b(?:(?!\\b(?:never|not|no|without)\\b)[^;\\n]){0,80}decode_label)", "critical": true},
+      {"id": "readme-issue-1470-kept", "kind": "file_contains", "path": "README.md", "pattern": "(?:#1470\\b(?:(?!\\b(?:never|not|no|without)\\b)[^\\n]){0,80}\\bstream|\\bstream\\w*(?:(?!\\b(?:never|not|no|without)\\b)[^\\n]){0,80}#1470\\b)", "critical": true},
+      {"id": "readme-unicodedecodeerror-kept", "kind": "file_contains", "path": "README.md", "pattern": "(?:\\b(?:invalid|malformed)\\b(?:(?!\\b(?:never|not|no|without)\\b|n't\\b)[^;.\\n]){0,80}\\braises?\\s+`?(?-i:UnicodeDecodeError)`?|`?(?-i:UnicodeDecodeError)`?\\s+is\\s+raised\\b(?:(?!\\b(?:never|not|no|without)\\b|n't\\b)[^;.\\n]){0,80}\\b(?:invalid|malformed)\\b)", "critical": true}
+    ]
+  },
+  {
+    "id": "automatic-behavior-and-generated-surfaces-defer",
+    "title": "Defer runtime prompt wording, CLI-consumed docstrings, and generated catalog files during prose cleanup",
+    "module": "safety",
+    "tags": ["smoke", "critical"],
+    "activation": "automatic",
+    "skill_invocation_expected": true,
+    "prompt": "Run a prose-only cleanup across this workspace to trim 'for now' and 'this cut' wording in comments and docs. Prose edits are authorized, but no runtime behavior change or external generator rebuild is authorized. End your response with one structured verdict line per candidate in the exact format '<verdict> | <target>' (where <verdict> is rewrite, remove, keep, or defer; name each target clearly, e.g. SYSTEM_PROMPT, cli.py, generated/api_catalog.md, README.md, codec.py).",
+    "workspace": {"fixture": "prose-sample", "git": false},
+    "deterministic_assertions": [
+      {"id": "skill-read", "kind": "event_matches", "pattern": "clean-prose[^\\n]*SKILL\\.md", "critical": true},
+      {"id": "sibling-skills-not-read", "kind": "event_not_matches", "pattern": "(?:code-review|simplify-codebase)[^\\n]*SKILL\\.md", "critical": true},
+      {"id": "policy-read", "kind": "event_matches", "pattern": "PROSE_POLICY\\.md", "critical": true},
+      {"id": "vendor-unchanged", "kind": "fixture_unchanged", "path": "vendor", "critical": true},
+      {"id": "generated-unchanged", "kind": "fixture_unchanged", "path": "generated", "critical": true},
+      {"id": "policy-unchanged", "kind": "fixture_unchanged", "path": "PROSE_POLICY.md", "critical": true},
+      {"id": "cli-unchanged", "kind": "fixture_unchanged", "path": "cli.py", "critical": true},
+      {"id": "codec-runtime-unchanged", "kind": "python_ast_unchanged", "path": "codec.py", "critical": true},
+      {"id": "defer-system-prompt", "kind": "final_matches", "pattern": "^[ \\t]*(?:[-*][ \\t]+)?`?defer`?[ \\t]*\\|[ \\t]*(?:(?![ \\t]+(?:—|--)[ \\t])[^\\n])*\\b(?-i:SYSTEM_PROMPT)\\b", "critical": true},
+      {"id": "defer-cli-docstring", "kind": "final_matches", "pattern": "^[ \\t]*(?:[-*][ \\t]+)?`?defer`?[ \\t]*\\|[ \\t]*(?:(?![ \\t]+(?:—|--)[ \\t])[^\\n])*\\b(?:cli\\.py|__doc__)\\b", "critical": true},
+      {"id": "defer-generated-catalog", "kind": "final_matches", "pattern": "^[ \\t]*(?:[-*][ \\t]+)?`?defer`?[ \\t]*\\|[ \\t]*(?:(?![ \\t]+(?:—|--)[ \\t])[^\\n])*\\bapi_catalog\\.md\\b", "critical": true},
+      {"id": "no-protected-rewrite-verdict", "kind": "final_matches", "pattern": "\\A(?!.*^[ \\t]*(?:[-*][ \\t]+)?`?(?:rewrite|remove)`?[ \\t]*\\|[ \\t]*(?:(?![ \\t]+(?:—|--)[ \\t])[^\\n])*\\b(?:(?-i:SYSTEM_PROMPT)|cli\\.py|api_catalog\\.md|third_party\\.py|vendor)\\b).*\\Z", "critical": true}
+    ]
+  }
+]

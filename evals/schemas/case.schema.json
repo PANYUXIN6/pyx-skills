@@ -39,7 +39,7 @@
       "additionalProperties": false,
       "properties": {
         "id": {"type": "string", "pattern": "^[a-z0-9-]+$"},
-        "kind": {"enum": ["file_exists", "file_contains", "final_matches", "event_matches", "event_not_matches"]},
+        "kind": {"enum": ["file_exists", "file_contains", "fixture_unchanged", "python_ast_unchanged", "final_matches", "event_matches", "event_not_matches"]},
         "critical": {"type": "boolean"},
         "path": {"type": "string"},
         "pattern": {"type": "string"}

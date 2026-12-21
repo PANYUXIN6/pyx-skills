@@ -32,6 +32,8 @@
        │    └─ 出现相应执行风险 → reliable-task-execution 按需加载保护模块
        ├─ 用户明确要求清理冗余表面
        │    └─ simplify-codebase：证明消费者关系后审计或删除完整闭包
+       ├─ 用户明确要求审计或清理注释与文档冗余
+       │    └─ clean-prose：保留完整命题与契约，移除会话泄露、变更叙事与 AI 文档冗余
        ├─ 用户明确要求审查代码或验证实现
        │    └─ code-review：局部问题直接核对；正式审查冻结目标、逐项挑战，只报告确认成立的 Finding
        └─ 用户显式调用设计契约审查
@@ -42,7 +44,7 @@
 
 `grill-me` 主要帮助把用户意图、约束和验收标准说清楚；`brainstorming` 则在目标已经足够明确、但产品或架构方案仍有实质取舍时，基于项目证据收敛设计。前者不替代后者，也不是每个任务的必经步骤。
 
-`reliable-task-execution` 是横切保护层，不是一个额外开发阶段。`repo-map-first`、`testing-guidelines`、`tdd`、`simplify-codebase` 和两类 review 也只在各自触发条件成立时介入。一个简单、局部、可逆的修改可能直接实现并验证，不需要设计文档、仓库地图、测试设计、TDD 或独立审查。
+`reliable-task-execution` 是横切保护层，不是一个额外开发阶段。`repo-map-first`、`testing-guidelines`、`tdd`、`simplify-codebase`、`clean-prose` 和两类 review 也只在各自触发条件成立时介入。一个简单、局部、可逆的修改可能直接实现并验证，不需要设计文档、仓库地图、测试设计、TDD 或独立审查。
 
 ### 跨 Agent 的推荐闭环
 
@@ -111,7 +113,14 @@
 - **触发**：用户明确要求清理或简化，或一个已观察到的强候选需要跨当前代码行追踪真实消费者。
 - **职责**：选择只读 `audit` 或获授权的 `apply`，再选择局部 `light` 或跨边界 `deep`；把引用分类为生产、非生产、歧义和外部契约消费者，并为候选给出 `remove`、`keep` 或 `defer`。
 - **产出**：审计模式给出带消费者证据的候选裁决；执行模式直接删除获准候选的完整废弃闭包，包括实现、注册、专属测试、文档、配置和依赖残留，并运行仓库自有门禁。
-- **边界**：不是每次 code review 的固定清理阶段；lint、格式、孤立未使用 import 或无消费者证据的“看起来复杂”不触发；删除优先于以新抽象、兼容层或临时路径替换旧表面。
+- **边界**：不是每次 code review 的固定清理阶段；lint、格式、孤立未使用 import、无需调查生产消费者的纯注释与文档措辞精简，或无消费者证据的“看起来复杂”不触发；删除优先于以新抽象、兼容层或临时路径替换旧表面。
+
+### [`clean-prose`](./clean-prose/)
+
+- **触发**：用户明确要求审计或精简代码注释、JSDoc/docstring 或 Markdown 文档，清理会话痕迹、变更叙事、代码复述、重复规则或其他 AI 冗余。
+- **职责**：在明确范围内选择只读 `audit` 或获授权的 `apply`；排除 `vendor/`、历史归档与快照夹具，双向分流衍生文档与行为可见文本（含进入提示词、工具描述或 CLI `--help` 的源注释与 docstring）；按目标版本可解析性、完整命题保留和载体契约覆盖给出 `rewrite`、`remove`、`keep` 或 `defer`。
+- **产出**：审计模式给出带依据的文本裁决；执行模式在不改变运行时行为、不丢失有效契约与豁免项（如 `#issue`、抑制理由、`measured` 实测边界）且不凭空升格历史因果的前提下，改写或补齐目标版本契约并运行仓库相关校验。
+- **边界**：普通写作、日常代码审查、未落地设计的架构契约裁决，或需要追踪消费者以删除生产代码范围的请求不触发；系统提示词、工具描述、UI/CLI 文案及被其消费的源文本默认标记 `defer`，不静默顺手改写。
 
 ### [`review-design-contracts`](./review-design-contracts/)
 
@@ -127,7 +136,7 @@
 ```bash
 mkdir -p ~/.codex/skills ~/.gemini/config/skills
 for skill in using-superpowers brainstorming repo-map-first testing-guidelines tdd \
-  reliable-task-execution code-review simplify-codebase review-design-contracts; do
+  reliable-task-execution code-review simplify-codebase clean-prose review-design-contracts; do
   ln -sfn "$PWD/$skill" ~/.codex/skills/$skill
   ln -sfn "$PWD/$skill" ~/.gemini/config/skills/$skill
 done
@@ -150,6 +159,8 @@ Codex 与 Antigravity 都主要根据每个 `SKILL.md` 的 `name` 和 `descripti
 
 调查这个子系统是否存在没有生产消费者的旧 API；先只报告，不修改。
 
+清理这个模块注释和 README 里的会话编号、变更叙事和代码复述，保留有效契约，不改运行时提示词。
+
 使用 $review-design-contracts 审查 docs/design.md。
 ```
 
@@ -159,7 +170,7 @@ Codex 与 Antigravity 都主要根据每个 `SKILL.md` 的 `name` 和 `descripti
 
 ## 评测
 
-八个通用运行时 skill 共用零第三方 Python 依赖的最小行为评测 Runner。当前 suites 共包含 34 个确定性 case，覆盖自动触发、负向路由、关键工作流选择和安全退出边界。
+九个通用运行时 skill 共用零第三方 Python 依赖的最小行为评测 Runner。当前 suites 共包含 42 个确定性 case，覆盖自动触发、负向路由、关键工作流选择和安全退出边界。
 
 运行本地 Runner 测试：
 

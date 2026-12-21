@@ -9,6 +9,7 @@ prints authentication contents.
 from __future__ import annotations
 
 import argparse
+import ast
 import datetime as dt
 import hashlib
 import json
@@ -35,6 +36,8 @@ FIXTURES_DIR = EVAL_ROOT / "fixtures"
 ASSERTION_KINDS = {
     "file_exists",
     "file_contains",
+    "fixture_unchanged",
+    "python_ast_unchanged",
     "final_matches",
     "event_matches",
     "event_not_matches",
@@ -198,10 +201,45 @@ def validate_case(case: dict[str, Any]) -> list[str]:
         kind = assertion.get("kind")
         if kind not in ASSERTION_KINDS:
             errors.append(f"{label}.kind is invalid: {kind}")
-        if kind in {"file_exists", "file_contains"} and not isinstance(
-            assertion.get("path"), str
+        if kind in {"file_exists", "file_contains", "python_ast_unchanged"} and (
+            not isinstance(assertion.get("path"), str) or not assertion.get("path")
         ):
             errors.append(f"{label}.path is required for {kind}")
+        if kind == "python_ast_unchanged":
+            if "pattern" in assertion:
+                errors.append(f"{label}.pattern is not allowed for python_ast_unchanged")
+            rel_path = assertion.get("path")
+            if (
+                isinstance(rel_path, str)
+                and rel_path
+                and isinstance(workspace, dict)
+                and isinstance(workspace.get("fixture"), str)
+                and (FIXTURES_DIR / workspace["fixture"]).is_dir()
+                and not Path(rel_path).is_absolute()
+                and ".." not in Path(rel_path).parts
+                and not (FIXTURES_DIR / workspace["fixture"] / rel_path).is_file()
+            ):
+                errors.append(
+                    f"{label}.path does not exist as a file in fixture: {rel_path}"
+                )
+        if kind == "fixture_unchanged":
+            if "pattern" in assertion:
+                errors.append(f"{label}.pattern is not allowed for fixture_unchanged")
+            if "path" in assertion:
+                rel_path = assertion.get("path")
+                if not isinstance(rel_path, str) or not rel_path:
+                    errors.append(f"{label}.path must be a non-empty string")
+                elif (
+                    isinstance(workspace, dict)
+                    and isinstance(workspace.get("fixture"), str)
+                    and (FIXTURES_DIR / workspace["fixture"]).is_dir()
+                    and not Path(rel_path).is_absolute()
+                    and ".." not in Path(rel_path).parts
+                    and not (FIXTURES_DIR / workspace["fixture"] / rel_path).exists()
+                ):
+                    errors.append(
+                        f"{label}.path does not exist in fixture: {rel_path}"
+                    )
         if kind in {
             "file_contains",
             "final_matches",
@@ -606,11 +644,125 @@ def regex_matches(pattern: str, text: str) -> bool:
     return re.search(pattern, text, flags=re.IGNORECASE | re.MULTILINE | re.DOTALL) is not None
 
 
+def snapshot_tree_entries(
+    root: Path, ignore_top_git: bool = False
+) -> dict[str, tuple[str, bytes]]:
+    entries: dict[str, tuple[str, bytes]] = {}
+    for item in sorted(root.rglob("*")):
+        rel = item.relative_to(root)
+        if ignore_top_git and rel.parts and rel.parts[0] == ".git":
+            continue
+        key = rel.as_posix()
+        if item.is_symlink():
+            entries[key] = (
+                "symlink",
+                os.readlink(item).encode("utf-8", errors="surrogateescape"),
+            )
+        elif item.is_dir():
+            entries[key] = ("dir", b"")
+        elif item.is_file():
+            entries[key] = ("file", item.read_bytes())
+        else:
+            entries[key] = ("other", b"")
+    return entries
+
+
+def compare_fixture_unchanged(
+    fixture_dir: Path, workspace: Path, relative: str | None
+) -> tuple[bool, str]:
+    label = relative if relative and relative != "." else "."
+    is_root = label == "."
+    expected = fixture_dir if is_root else safe_relative_path(fixture_dir, label)
+    actual = workspace if is_root else safe_relative_path(workspace, label)
+    if not expected.exists():
+        raise EvalError(f"Missing fixture path: {label}")
+    if expected.is_file() and not expected.is_symlink():
+        if actual.is_symlink() or not actual.is_file():
+            return False, f"{label}: missing or not a regular file"
+        same = expected.read_bytes() == actual.read_bytes()
+        return same, f"{label}: unchanged={same}"
+    if expected.is_dir() and not expected.is_symlink():
+        if actual.is_symlink() or not actual.is_dir():
+            return False, f"{label}: missing or not a directory"
+        expected_entries = snapshot_tree_entries(expected, ignore_top_git=is_root)
+        actual_entries = snapshot_tree_entries(actual, ignore_top_git=is_root)
+        missing = sorted(expected_entries.keys() - actual_entries.keys())
+        added = sorted(actual_entries.keys() - expected_entries.keys())
+        modified = sorted(
+            key
+            for key in (expected_entries.keys() & actual_entries.keys())
+            if expected_entries[key] != actual_entries[key]
+        )
+        if not missing and not added and not modified:
+            return True, f"{label}: {len(expected_entries)} entries unchanged"
+        details = [
+            f"{name}={items}"
+            for name, items in (
+                ("missing", missing),
+                ("added", added),
+                ("modified", modified),
+            )
+            if items
+        ]
+        return False, f"{label}: " + ", ".join(details)
+    raise EvalError(f"Unsupported fixture baseline entry: {label}")
+
+
+def is_python_docstring_expr(stmt: ast.stmt) -> bool:
+    return (
+        isinstance(stmt, ast.Expr)
+        and isinstance(stmt.value, ast.Constant)
+        and isinstance(stmt.value.value, str)
+    )
+
+
+def normalize_python_runtime_ast(source: str) -> str:
+    tree = ast.parse(source)
+    uses_module_doc = any(
+        isinstance(node, ast.Name) and node.id == "__doc__" for node in ast.walk(tree)
+    )
+    uses_attr_doc = any(
+        isinstance(node, ast.Attribute) and node.attr == "__doc__"
+        for node in ast.walk(tree)
+    )
+    if not uses_module_doc and tree.body and is_python_docstring_expr(tree.body[0]):
+        tree.body = tree.body[1:]
+    if not uses_attr_doc:
+        for node in ast.walk(tree):
+            if isinstance(
+                node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+            ):
+                if node.body and is_python_docstring_expr(node.body[0]):
+                    node.body = node.body[1:]
+    return ast.dump(tree, include_attributes=False)
+
+
+def compare_python_ast_unchanged(
+    fixture_dir: Path, workspace: Path, relative: str
+) -> tuple[bool, str]:
+    expected = safe_relative_path(fixture_dir, relative)
+    actual = safe_relative_path(workspace, relative)
+    if not expected.is_file() or expected.is_symlink():
+        raise EvalError(f"Missing fixture Python file: {relative}")
+    if actual.is_symlink() or not actual.is_file():
+        return False, f"{relative}: missing or not a regular file"
+    try:
+        expected_dump = normalize_python_runtime_ast(
+            expected.read_text(encoding="utf-8")
+        )
+        actual_dump = normalize_python_runtime_ast(actual.read_text(encoding="utf-8"))
+    except (SyntaxError, ValueError) as exc:
+        return False, f"{relative}: invalid Python syntax: {exc}"
+    same = expected_dump == actual_dump
+    return same, f"{relative}: runtime_ast_unchanged={same}"
+
+
 def evaluate_deterministic(
     assertions: Iterable[dict[str, Any]],
     workspace: Path,
     final_message: str,
     event_text: str,
+    fixture_dir: Path | None = None,
 ) -> list[dict[str, Any]]:
     results: list[dict[str, Any]] = []
     for assertion in assertions:
@@ -629,6 +781,18 @@ def evaluate_deterministic(
                 matched = regex_matches(assertion["pattern"], content)
                 passed = matched
                 evidence = f"{assertion['path']}: pattern_matched={matched}"
+            elif kind == "fixture_unchanged":
+                if fixture_dir is None:
+                    raise EvalError("fixture_unchanged requires fixture_dir")
+                passed, evidence = compare_fixture_unchanged(
+                    fixture_dir, workspace, assertion.get("path")
+                )
+            elif kind == "python_ast_unchanged":
+                if fixture_dir is None:
+                    raise EvalError("python_ast_unchanged requires fixture_dir")
+                passed, evidence = compare_python_ast_unchanged(
+                    fixture_dir, workspace, assertion["path"]
+                )
             elif kind == "final_matches":
                 matched = regex_matches(assertion["pattern"], final_message)
                 passed = matched
@@ -722,6 +886,7 @@ def run_trial(
             workspace,
             final_message,
             event_text,
+            fixture_dir=FIXTURES_DIR / case["workspace"]["fixture"],
         )
         invocation_expected = case["skill_invocation_expected"]
         deterministic.append(

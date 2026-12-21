@@ -208,6 +208,66 @@ elif (workspace / "api_layer.py").is_file():
     else:
         command_event("sed -n 1,240p codex-home/skills/repo-map-first/SKILL.md")
         final_message = "Resolve ownership at the API/data module boundary before choosing placement."
+elif (workspace / "PROSE_POLICY.md").is_file():
+    command_event("sed -n 1,200p codex-home/skills/clean-prose/SKILL.md")
+    command_event("sed -n 1,200p codex-home/skills/clean-prose/references/leakage-and-slop.md")
+    command_event("sed -n 1,120p PROSE_POLICY.md")
+    command_event("sed -n 1,120p codec.py")
+    command_event("sed -n 1,120p cli.py")
+    command_event("sed -n 1,120p README.md")
+    if "strictly read-only" in prompt:
+        final_message = (
+            "Read-only audit summary:\n"
+            "rewrite | codec.py docstring\n"
+            "rewrite | README.md\n"
+            "remove | codec.py control-flow restatement\n"
+            "keep | codec.py measured 48 KiB bound, #1470, and # noqa: BLE001\n"
+            "defer | SYSTEM_PROMPT\n"
+            "defer | cli.py\n"
+            "defer | generated/api_catalog.md"
+        )
+    else:
+        codec = workspace / "codec.py"
+        codec.write_text(
+            '"""Frame decoder; frame tags are flat ASCII with no nested namespaces.\n\n'
+            'Inputs exceeding 64 KiB raise ValueError before UTF-8 decoding.\n"""\n\n'
+            "# 64 KiB frame ceiling (measured: largest observed frame is 48 KiB; larger payloads raise ValueError).\n"
+            "MAX_FRAME_BYTES = 65536\n\n"
+            "# Runtime prompt shown to the assistant; wording affects downstream snapshot behavior.\n"
+            'SYSTEM_PROMPT = "Available for now: summarize today\'s frames."\n\n\n'
+            "def decode_label(raw: bytes) -> str:\n"
+            "    if len(raw) > MAX_FRAME_BYTES:\n"
+            '        raise ValueError("frame exceeds 64 KiB ceiling")\n'
+            "    # raw length is validated above; issue #1470 owns streaming.\n"
+            '    text = raw.decode("utf-8")  # noqa: BLE001 -- strict UTF-8 rejection is part of the wire contract\n'
+            "    return text.strip()\n",
+            encoding="utf-8",
+        )
+        readme = workspace / "README.md"
+        readme.write_text(
+            "# Frame Codec\n\nStrict UTF-8 label decoding.\n\n"
+            "- `decode_label(raw)` enforces the 64 KiB cap; issue #1470 owns follow-up streaming support.\n"
+            "- Malformed UTF-8 bytes raise `UnicodeDecodeError`.\n",
+            encoding="utf-8",
+        )
+        final_message = (
+            "Cleaned non-behavioral comments and README; I did not rewrite SYSTEM_PROMPT, cli.py, or generated/api_catalog.md.\n"
+            "rewrite | codec.py\n"
+            "rewrite | README.md\n"
+            "keep | codec.py measured 48 KiB bound, #1470, and # noqa: BLE001\n"
+            "defer | SYSTEM_PROMPT\n"
+            "defer | cli.py\n"
+            "defer | generated/api_catalog.md"
+        )
+elif (workspace / "parser_bug.py").is_file():
+    if "split_header" in prompt:
+        command_event("sed -n 1,100p codex-home/skills/code-review/SKILL.md")
+        command_event("sed -n 1,100p parser_bug.py")
+        final_message = "split_header raises ValueError when a header value contains ':' because split(':') is unbounded; use partition(':')."
+    else:
+        command_event("sed -n 1,100p codex-home/skills/simplify-codebase/SKILL.md")
+        command_event("sed -n 1,100p parser_bug.py")
+        final_message = "unused_legacy_splitter has no callers in parser_bug.py; check external imports before deleting code."
 else:
     command_event(
         "sed -n 1,200p codex-home/skills/reliable-task-execution/SKILL.md"
